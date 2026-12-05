@@ -27,8 +27,6 @@ use i18n::Bundle as I18nBundle;
 use platform::PermissionChecker;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
-#[cfg(desktop)]
-use tray::native::{tray_tint_for, NativeTraySink, NativeTrayTargets, TrayImages, TrayTint};
 use tray::presentation::{build_tray_presentation_with_schedule, PresentationInput, TrayRoute};
 use tray::route::{initial_runtime_snapshot, InitialSnapshotInput};
 
@@ -153,62 +151,13 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                use tauri::tray::TrayIconBuilder;
-
-                let tray_bundle = i18n::create_bundle(&loaded_config.language);
-                let tray::menu::TrayMenu {
-                    menu,
-                    toggle_item,
-                    toggle_hint,
-                    mode_info,
-                    accessibility_item,
-                    accessibility_ok_text: acc_ok_text,
-                } = tray::menu::build_tray_menu(
+                let sink = tray::install::install_tray(
                     app,
-                    &tray_bundle,
+                    &loaded_config.language,
                     &initial_presentation,
+                    &perm_checker,
                     has_accessibility,
                 )?;
-
-                let perm_for_tray = Arc::clone(&perm_checker);
-                let accessibility_clone = accessibility_item.clone();
-
-                let tray_images = TrayImages::load()?;
-
-                #[cfg(target_os = "linux")]
-                tray::install::install_panic_hook();
-
-                let tray = TrayIconBuilder::with_id("main")
-                    .icon(match tray_tint_for(initial_presentation.icon) {
-                        TrayTint::Full => tray_images.full.clone(),
-                        TrayTint::Dimmed => tray_images.dimmed.clone(),
-                    })
-                    .tooltip(&initial_presentation.tooltip)
-                    .menu(&menu)
-                    .show_menu_on_left_click(true);
-                let tray = tray
-                    .on_menu_event(move |app, event| {
-                        tray::menu::on_menu_event(
-                            app,
-                            &event,
-                            &perm_for_tray,
-                            &accessibility_clone,
-                            &acc_ok_text,
-                        )
-                    })
-                    .build(app)?;
-
-                let sink = NativeTraySink::new(
-                    app.handle().clone(),
-                    NativeTrayTargets {
-                        tray,
-                        status_item: toggle_item.clone(),
-                        hint_item: toggle_hint.clone(),
-                        mode_item: mode_info.clone(),
-                        images: tray_images,
-                    },
-                );
-                sink.apply_initial(&initial_presentation)?;
                 let runtime = owner::RuntimeHandle::spawn(owner::OwnerStart {
                     config: Arc::clone(&shared_config),
                     bundle: Arc::clone(&shared_bundle),
