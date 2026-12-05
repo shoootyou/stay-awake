@@ -13,8 +13,6 @@ mod platform;
 mod runtime;
 mod schedule;
 #[cfg(desktop)]
-mod setup;
-#[cfg(desktop)]
 mod shortcut;
 #[cfg(desktop)]
 mod startup;
