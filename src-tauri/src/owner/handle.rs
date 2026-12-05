@@ -121,7 +121,7 @@ impl RuntimeHandle {
     }
 
     /// Uses an injected durable write so transaction failure ordering is testable.
-    pub(crate) fn update_config_with<F, E, P>(
+    pub(super) fn update_config_with<F, E, P>(
         &self,
         origin: ConfigOrigin,
         edit: F,
@@ -255,7 +255,7 @@ impl RuntimeHandle {
         self.shared.exit_ready.store(true, Ordering::Release);
         Ok(())
     }
-    pub(crate) fn is_closing(&self) -> bool {
+    pub(super) fn is_closing(&self) -> bool {
         self.shared.closing.load(Ordering::Acquire)
     }
     pub(crate) fn exit_ready(&self) -> bool {

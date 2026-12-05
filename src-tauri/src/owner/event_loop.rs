@@ -58,7 +58,7 @@ pub(super) fn owner_loop_with_time_source(
 
 /// Runs the owner loop with explicit wall and monotonic sources for deadline tests.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn owner_loop_with_time_sources(
+pub(super) fn owner_loop_with_time_sources(
     receiver: mpsc::Receiver<OwnerCommand>,
     shared: std::sync::Weak<Shared>,
     mut config: AppConfig,

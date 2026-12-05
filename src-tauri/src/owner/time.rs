@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
-pub(crate) struct TimeSample {
+pub(super) struct TimeSample {
     pub(crate) wall: Timestamp,
     pub(crate) monotonic: Instant,
     pub(crate) offset_seconds: i32,
