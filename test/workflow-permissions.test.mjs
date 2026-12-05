@@ -35,6 +35,8 @@ const expectedJobPermissions = new Map([
   ["ci.yml:lint-and-check", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:cargo-audit", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:build", { declaration: "inherit", permissions: { contents: "read" } }],
+  ["ci.yml:windows-check", { declaration: "inherit", permissions: { contents: "read" } }],
+  ["ci.yml:bundle", { declaration: "inherit", permissions: { contents: "read" } }],
   ["distribute.yml:update-homebrew", { declaration: "inherit", permissions: { contents: "read" } }],
   ["release-please.yml:release-please", {
     declaration: "explicit",
