@@ -218,8 +218,46 @@ pub(crate) fn evaluate_schedule(input: ScheduleInput<'_>) -> Result<ScheduleEval
     Ok(evaluation)
 }
 
+/// Tests that change the process-wide `TZ`, or read the system zone, hold this guard.
+#[cfg(test)]
+pub(crate) mod test_tz {
+    use std::ffi::OsString;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    pub(crate) struct TzGuard {
+        saved: Option<OsString>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl TzGuard {
+        pub(crate) fn lock() -> Self {
+            let lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+            Self {
+                saved: std::env::var_os("TZ"),
+                _lock: lock,
+            }
+        }
+
+        pub(crate) fn set(&self, value: &str) {
+            std::env::set_var("TZ", value);
+        }
+    }
+
+    impl Drop for TzGuard {
+        fn drop(&mut self) {
+            match self.saved.take() {
+                Some(value) => std::env::set_var("TZ", value),
+                None => std::env::remove_var("TZ"),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_tz::TzGuard;
     use super::*;
     use crate::config::AppConfig;
     use jiff::civil::date;
@@ -677,28 +715,17 @@ mod tests {
         );
     }
 
-    struct RestoreTz(Option<std::ffi::OsString>);
-
-    impl Drop for RestoreTz {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("TZ", value),
-                None => std::env::remove_var("TZ"),
-            }
-        }
-    }
-
     #[test]
     fn system_clock_sees_a_time_zone_change_at_once_and_maps_gap_and_fold() {
-        let _restore = RestoreTz(std::env::var_os("TZ"));
+        let tz = TzGuard::lock();
         let at = TestClock::utc(2026, 3, 2, 12, 0);
 
-        std::env::set_var("TZ", "AAA-3");
+        tz.set("AAA-3");
         assert_eq!(SystemClock.to_local(at).offset().seconds(), 3 * 3600);
-        std::env::set_var("TZ", "BBB+5");
+        tz.set("BBB+5");
         assert_eq!(SystemClock.to_local(at).offset().seconds(), -5 * 3600);
 
-        std::env::set_var("TZ", "CET-1CEST,M3.5.0,M10.5.0/3");
+        tz.set("CET-1CEST,M3.5.0,M10.5.0/3");
         SystemClock.to_local(at);
         assert_eq!(
             SystemClock.resolve_local(date(2026, 3, 2).at(9, 0, 0, 0)),
