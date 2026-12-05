@@ -27,8 +27,7 @@ use i18n::Bundle as I18nBundle;
 use platform::PermissionChecker;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
-use tray::presentation::{build_tray_presentation_with_schedule, PresentationInput, TrayRoute};
-use tray::route::{initial_runtime_snapshot, InitialSnapshotInput};
+use tray::presentation::{startup_presentation, TrayRoute};
 
 /// Build and run the Tauri application (called from `main.rs`).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -86,20 +85,8 @@ pub fn run() {
             let bundle = i18n::create_bundle(&loaded_config.language);
 
             let clock: Arc<dyn schedule::Clock> = Arc::new(schedule::SystemClock);
-            let initial_snapshot = initial_runtime_snapshot(InitialSnapshotInput {
-                config: &loaded_config,
-                clock: clock.as_ref(),
-            })?;
-            let initial_presentation = build_tray_presentation_with_schedule(
-                PresentationInput {
-                    snapshot: &initial_snapshot,
-                    mode: &loaded_config.mode,
-                    bundle: &bundle,
-                    locale: &loaded_config.language,
-                    clock: clock.as_ref(),
-                },
-                runtime::schedule_owned(&loaded_config.mode, loaded_config.schedule_enabled),
-            );
+            let initial_presentation =
+                startup_presentation(&loaded_config, &bundle, clock.as_ref())?;
             let shared_bundle: Arc<Mutex<I18nBundle>> = Arc::new(Mutex::new(bundle));
             let perm_checker: Arc<dyn PermissionChecker> =
                 Arc::from(platform::create_permission_checker());
