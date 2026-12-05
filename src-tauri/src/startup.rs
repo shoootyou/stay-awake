@@ -3,7 +3,7 @@ use crate::engine::Engine;
 use crate::i18n::{self, Bundle as I18nBundle};
 use crate::platform::{self, PermissionChecker};
 use crate::tray::native::NativeTraySink;
-use crate::tray::presentation::startup_presentation;
+use crate::tray::route::startup_presentation;
 use crate::{owner, schedule, shortcut, tray, wifi};
 use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};

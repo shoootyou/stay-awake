@@ -48,6 +48,26 @@ pub(crate) fn initial_runtime_snapshot(
     })
 }
 
+/// The tray frame painted before the owner starts: the pre-start inactive engine under the
+/// loaded configuration.
+pub(crate) fn startup_presentation(
+    config: &config::AppConfig,
+    bundle: &i18n::Bundle,
+    clock: &dyn schedule::Clock,
+) -> Result<TrayPresentation, String> {
+    let snapshot = initial_runtime_snapshot(InitialSnapshotInput { config, clock })?;
+    Ok(build_tray_presentation_with_schedule(
+        PresentationInput {
+            snapshot: &snapshot,
+            mode: &config.mode,
+            bundle,
+            locale: &config.language,
+            clock,
+        },
+        runtime::schedule_owned(&config.mode, config.schedule_enabled),
+    ))
+}
+
 pub(crate) struct TrayRefreshInput<'a> {
     pub(crate) route: TrayRoute,
     pub(crate) presentation: &'a TrayPresentation,
@@ -896,5 +916,62 @@ mod initial_snapshot_tests {
                 "{mode:?} does not show a running engine before start"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_presentation_tests {
+    use super::*;
+    use crate::config::{AppConfig, AppMode};
+    use crate::test_support::SetupClock;
+
+    fn scheduled(mode: AppMode, enabled: bool, start_hour: u8, end_hour: u8) -> AppConfig {
+        AppConfig {
+            mode,
+            schedule_enabled: enabled,
+            schedule_start_hour: start_hour,
+            schedule_end_hour: end_hour,
+            schedule_days: vec!["mon".to_owned()],
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn an_unscheduled_startup_offers_to_activate() {
+        let config = scheduled(AppMode::Manual, false, 7, 9);
+        let frame = startup_presentation(&config, &i18n::create_bundle("en"), &SetupClock)
+            .expect("startup presentation builds");
+        assert_eq!(frame.menu_text, "⚪ Inactive");
+        assert_eq!(frame.hint_text, "→ Active");
+        assert_eq!(frame.mode_text, "Mode: Manual");
+    }
+
+    #[test]
+    fn a_schedule_owned_startup_outside_its_window_offers_a_manual_override() {
+        // SetupClock is Monday 08:00; the window is 10:00-12:00.
+        let config = scheduled(AppMode::Manual, true, 10, 12);
+        let frame = startup_presentation(&config, &i18n::create_bundle("en"), &SetupClock)
+            .expect("startup presentation builds");
+        assert_eq!(frame.menu_text, "📅 Waiting for schedule");
+        assert_eq!(frame.hint_text, "→ Active (manual override)");
+        assert_eq!(frame.mode_text, "Mode: Manual");
+    }
+
+    #[test]
+    fn the_mode_line_and_language_come_from_the_loaded_configuration() {
+        let config = AppConfig {
+            mode: AppMode::AlwaysOn,
+            language: "es".to_owned(),
+            ..AppConfig::default()
+        };
+        let frame = startup_presentation(&config, &i18n::create_bundle("es"), &SetupClock)
+            .expect("startup presentation builds");
+        assert_eq!(frame.mode_text, "Modo: Siempre activo");
+    }
+
+    #[test]
+    fn an_invalid_schedule_fails_the_startup_presentation() {
+        let config = scheduled(AppMode::Manual, true, 25, 9);
+        assert!(startup_presentation(&config, &i18n::create_bundle("en"), &SetupClock).is_err());
     }
 }
