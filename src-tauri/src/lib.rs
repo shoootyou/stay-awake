@@ -16,6 +16,8 @@ mod schedule;
 mod setup;
 #[cfg(desktop)]
 mod shortcut;
+#[cfg(desktop)]
+mod startup;
 #[cfg(test)]
 mod test_support;
 mod tray;
@@ -27,7 +29,7 @@ use i18n::Bundle as I18nBundle;
 use platform::PermissionChecker;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
-use tray::presentation::{startup_presentation, TrayRoute};
+use tray::presentation::startup_presentation;
 
 /// Build and run the Tauri application (called from `main.rs`).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -161,47 +163,7 @@ pub fn run() {
                 })?;
                 app.manage(runtime.clone());
                 let post_spawn_steps: Vec<setup::PostSpawnStep<'_>> = vec![Box::new(|| {
-                    use tauri_plugin_global_shortcut::{
-                        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-                    };
-
-                    let shortcut = shortcut::parse_shortcut_string(&loaded_config.global_hotkey)
-                        .unwrap_or_else(|| {
-                            log::warn!(
-                                "Could not parse hotkey \"{}\"; using default CmdOrCtrl+Shift+J",
-                                loaded_config.global_hotkey
-                            );
-                            #[cfg(target_os = "macos")]
-                            let modifier = Modifiers::META;
-                            #[cfg(not(target_os = "macos"))]
-                            let modifier = Modifiers::CONTROL;
-                            Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
-                        });
-
-                    app.handle()
-                        .plugin(
-                            tauri_plugin_global_shortcut::Builder::new()
-                                .with_handler(move |app, _shortcut, event| {
-                                    if matches!(event.state(), ShortcutState::Pressed) {
-                                        if let Some(runtime) =
-                                            app.try_state::<owner::RuntimeHandle>()
-                                        {
-                                            if let Err(error) = runtime.post(TrayRoute::Hotkey) {
-                                                log::error!(
-                                                    "Hotkey could not reach runtime: {error}"
-                                                );
-                                            }
-                                        }
-                                    }
-                                })
-                                .build(),
-                        )
-                        .map_err(|error| {
-                            format!("failed to install global shortcut plugin: {error}")
-                        })?;
-                    app.global_shortcut()
-                        .register(shortcut)
-                        .map_err(|error| format!("failed to register global shortcut: {error}"))?;
+                    startup::register_global_shortcut(app.handle(), &loaded_config.global_hotkey)?;
                     app.handle()
                         .plugin(tauri_plugin_autostart::init(
                             tauri_plugin_autostart::MacosLauncher::AppleScript,
