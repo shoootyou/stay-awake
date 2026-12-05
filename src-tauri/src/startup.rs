@@ -3,11 +3,10 @@ use crate::engine::Engine;
 use crate::i18n::{self, Bundle as I18nBundle};
 use crate::platform::{self, PermissionChecker};
 use crate::tray::native::NativeTraySink;
-use crate::tray::presentation::{startup_presentation, TrayRoute};
+use crate::tray::presentation::startup_presentation;
 use crate::{owner, schedule, shortcut, tray, wifi};
 use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 fn load_config() -> AppConfig {
     AppConfig::load().unwrap_or_else(|_| {
@@ -113,7 +112,7 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     let runtime = spawn_runtime(&shared_config, &shared_bundle, &clock, sink)?;
     app.manage(runtime.clone());
     let post_spawn_steps: Vec<PostSpawnStep<'_>> = vec![Box::new(|| {
-        register_global_shortcut(app.handle(), &loaded_config.global_hotkey)?;
+        shortcut::register_global_shortcut(app.handle(), &loaded_config.global_hotkey)?;
         app.handle()
             .plugin(tauri_plugin_autostart::init(
                 tauri_plugin_autostart::MacosLauncher::AppleScript,
@@ -184,55 +183,9 @@ pub(crate) fn start_wifi_monitor(
     Ok(())
 }
 
-/// The configured hotkey, or CmdOrCtrl+Shift+J when it does not parse.
-fn shortcut_or_default(hotkey: &str) -> Shortcut {
-    shortcut::parse_shortcut_string(hotkey).unwrap_or_else(|| {
-        log::warn!("Could not parse hotkey \"{hotkey}\"; using default CmdOrCtrl+Shift+J");
-        #[cfg(target_os = "macos")]
-        let modifier = Modifiers::META;
-        #[cfg(not(target_os = "macos"))]
-        let modifier = Modifiers::CONTROL;
-        Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
-    })
-}
-
-/// Installs the global shortcut plugin, whose handler posts a hotkey route to the owner, and
-/// registers the configured hotkey.
-pub(crate) fn register_global_shortcut(app: &tauri::AppHandle, hotkey: &str) -> Result<(), String> {
-    let shortcut = shortcut_or_default(hotkey);
-
-    app.plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(move |app, _shortcut, event| {
-                if matches!(event.state(), ShortcutState::Pressed) {
-                    if let Some(runtime) = app.try_state::<owner::RuntimeHandle>() {
-                        if let Err(error) = runtime.post(TrayRoute::Hotkey) {
-                            log::error!("Hotkey could not reach runtime: {error}");
-                        }
-                    }
-                }
-            })
-            .build(),
-    )
-    .map_err(|error| format!("failed to install global shortcut plugin: {error}"))?;
-    app.global_shortcut()
-        .register(shortcut)
-        .map_err(|error| format!("failed to register global shortcut: {error}"))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn default_shortcut() -> Shortcut {
-        let modifier = if cfg!(target_os = "macos") {
-            Modifiers::META
-        } else {
-            Modifiers::CONTROL
-        };
-        Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
-    }
 
     #[test]
     fn a_wifi_event_yields_its_ssid_or_none_when_disconnected() {
@@ -257,25 +210,6 @@ mod tests {
             r#"{"ssid":3,"active":true}"#,
         ] {
             assert_eq!(wifi_observation(payload), None, "{payload:?}");
-        }
-    }
-
-    #[test]
-    fn a_parsable_hotkey_is_registered_as_configured() {
-        assert_eq!(
-            shortcut_or_default("Alt+K"),
-            Shortcut::new(Some(Modifiers::ALT), Code::KeyK)
-        );
-    }
-
-    #[test]
-    fn an_unparsable_hotkey_falls_back_to_the_default() {
-        for hotkey in ["Ctrl+Hyper+J", "", "Ctrl+"] {
-            assert_eq!(
-                shortcut_or_default(hotkey),
-                default_shortcut(),
-                "{hotkey:?}"
-            );
         }
     }
 }
