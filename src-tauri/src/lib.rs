@@ -149,19 +149,7 @@ pub fn run() {
                         ))
                         .map_err(|error| format!("failed to install autostart plugin: {error}"))?;
 
-                    let wifi_enabled = shared_config
-                        .lock()
-                        .map_err(|error| format!("Config lock: {error}"))?
-                        .wifi_enabled();
-                    if wifi_enabled {
-                        let mut monitor = shared_wifi_monitor
-                            .lock()
-                            .map_err(|error| format!("Monitor lock: {error}"))?;
-                        if let Err(error) = monitor.start() {
-                            log::warn!("WiFi monitor startup failed: {error}");
-                        }
-                    }
-                    Ok(())
+                    startup::start_wifi_monitor(&shared_config, &shared_wifi_monitor)
                 })];
                 let setup_result =
                     setup::run_post_spawn_steps(&runtime, post_spawn_steps, |runtime| {

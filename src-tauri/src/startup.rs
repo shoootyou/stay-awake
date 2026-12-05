@@ -1,6 +1,9 @@
+use crate::config::AppConfig;
 use crate::owner;
 use crate::shortcut;
 use crate::tray::presentation::TrayRoute;
+use crate::wifi;
+use std::sync::Mutex;
 use tauri::{Listener, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -31,6 +34,27 @@ pub(crate) fn forward_wifi_state_to_owner(app: &tauri::App) {
             }
         }
     });
+}
+
+/// Starts the Wi-Fi monitor when the configured mode needs it. A failed start is logged, not
+/// fatal; only a poisoned lock fails the setup.
+pub(crate) fn start_wifi_monitor(
+    config: &Mutex<AppConfig>,
+    monitor: &Mutex<wifi::WifiMonitor>,
+) -> Result<(), String> {
+    let wifi_enabled = config
+        .lock()
+        .map_err(|error| format!("Config lock: {error}"))?
+        .wifi_enabled();
+    if wifi_enabled {
+        let mut monitor = monitor
+            .lock()
+            .map_err(|error| format!("Monitor lock: {error}"))?;
+        if let Err(error) = monitor.start() {
+            log::warn!("WiFi monitor startup failed: {error}");
+        }
+    }
+    Ok(())
 }
 
 /// The configured hotkey, or CmdOrCtrl+Shift+J when it does not parse.
