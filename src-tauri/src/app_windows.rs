@@ -56,7 +56,7 @@ pub(crate) fn show_about_window(app: &tauri::AppHandle) {
 /// Configure the macOS app as an Accessory (no Dock icon, no menu bar).
 /// Must be called before the Tauri builder runs.
 #[cfg(target_os = "macos")]
-pub(crate) fn configure_macos_app() {
+fn configure_macos_app() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSMenu};
 
@@ -93,12 +93,39 @@ fn set_macos_regular_app() {
 
 /// Demote back to Accessory (hides from Dock + Cmd-Tab).
 #[cfg(target_os = "macos")]
-pub(crate) fn set_macos_accessory_app() {
+fn set_macos_accessory_app() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    }
+}
+
+/// Keeps the app out of the Dock: Accessory policy once Tauri is ready, and again when the
+/// last window closes.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    match event {
+        tauri::RunEvent::Ready => {
+            // Set Accessory policy AFTER Tauri finishes setup,
+            // otherwise Tauri overrides it during initialization.
+            configure_macos_app();
+        }
+        tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } => {
+            // When all windows are closed, revert to Accessory (hide from Dock).
+            let has_visible_windows = app
+                .webview_windows()
+                .values()
+                .any(|w| w.is_visible().unwrap_or(false));
+            if !has_visible_windows {
+                set_macos_accessory_app();
+            }
+        }
+        _ => {}
     }
 }

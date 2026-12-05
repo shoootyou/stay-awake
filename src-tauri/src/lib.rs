@@ -21,9 +21,6 @@ mod test_support;
 mod tray;
 mod wifi;
 
-#[cfg(target_os = "macos")]
-use tauri::Manager;
-
 /// Build and run the Tauri application (called from `main.rs`).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -87,25 +84,5 @@ fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
         api.prevent_exit();
     }
     #[cfg(target_os = "macos")]
-    match event {
-        tauri::RunEvent::Ready => {
-            // Set Accessory policy AFTER Tauri finishes setup,
-            // otherwise Tauri overrides it during initialization.
-            app_windows::configure_macos_app();
-        }
-        tauri::RunEvent::WindowEvent {
-            event: tauri::WindowEvent::Destroyed,
-            ..
-        } => {
-            // When all windows are closed, revert to Accessory (hide from Dock).
-            let has_visible_windows = app
-                .webview_windows()
-                .values()
-                .any(|w| w.is_visible().unwrap_or(false));
-            if !has_visible_windows {
-                app_windows::set_macos_accessory_app();
-            }
-        }
-        _ => {}
-    }
+    app_windows::on_run_event(app, event);
 }
