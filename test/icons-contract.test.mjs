@@ -61,16 +61,18 @@ const productFiles = [
 ];
 const emoji = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{2764}\u{2665}]/u;
 const emojiEscape = new RegExp([
-  String.raw`\\u\{(?:1F[3-9A-Fa-f][0-9A-Fa-f]{2}|260[0-9A-Fa-f]|27[0-9A-Fa-f]{2}|FE0F|2764|2665)\}`,
-  String.raw`\\u(?:D83[C-F]|D8[0-9A-Fa-f]{2}|D[CE][0-9A-Fa-f]{2}|260[0-9A-Fa-f]|27[0-9A-Fa-f]{2}|FE0F|2764|2665)`,
-].join("|"), "u");
+  String.raw`\\u\{(?:1F[3-9A-Fa-f][0-9A-Fa-f]{2}|26[0-9A-Fa-f]{2}|27[0-9A-Fa-f]{2}|FE0F|2764|2665)\}`,
+  String.raw`\\u(?:D83[C-F]|D8[0-9A-Fa-f]{2}|D[CE][0-9A-Fa-f]{2}|26[0-9A-Fa-f]{2}|27[0-9A-Fa-f]{2}|FE0F|2764|2665)`,
+].join("|"), "iu");
 const trayMenuEmoji = ["🟢", "⚪", "📅", "⏸️", "⚠️"];
 const trayMenuEmojiEscapes = [
   String.raw`\u{1f7e2}`, String.raw`\u{26aa}`, String.raw`\u{1f4c5}`,
   String.raw`\u{23f8}\u{fe0f}`, String.raw`\u{26a0}\u{fe0f}`,
 ];
+// The route tests assert the emoji range itself, so they spell its bounds as escapes.
+const routeTestEmojiRangeBounds = [String.raw`\u{1f300}`, String.raw`\u{1faff}`];
 const trayMenuSources = [
-  "src-tauri/src/lib.rs", "src-tauri/src/tray/presentation.rs", "src-tauri/src/tray/route.rs",
+  "src-tauri/src/tray/menu.rs", "src-tauri/src/tray/presentation.rs", "src-tauri/src/tray/route.rs",
 ];
 const trayMenuEmojiConstants = new Map([
   ["TRAY_ACTIVE_EMOJI", "🟢"], ["TRAY_INACTIVE_EMOJI", "⚪"],
@@ -176,6 +178,9 @@ test("allows only fixed tray-menu glyphs in the tray menu sources and no other p
       for (const escapedGlyph of trayMenuEmojiEscapes) {
         source = source.replaceAll(escapedGlyph, "");
       }
+    }
+    if (relative(root, path) === "src-tauri/src/tray/route.rs") {
+      for (const bound of routeTestEmojiRangeBounds) source = source.replaceAll(bound, "");
     }
     assert.equal(emoji.test(source), false, `${relative(root, path)} contains a product emoji`);
     assert.equal(emojiEscape.test(source), false,
