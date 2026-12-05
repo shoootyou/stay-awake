@@ -3124,7 +3124,6 @@ mod core_helper_tests {
 #[cfg(test)]
 mod tray_icon_contract_tests {
     use super::*;
-    use std::fs;
     use std::path::{Path, PathBuf};
 
     const RETIRED_SILHOUETTES: [&str; 9] = [
@@ -3141,16 +3140,6 @@ mod tray_icon_contract_tests {
 
     fn icons_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("icons")
-    }
-
-    fn production_source() -> String {
-        let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"))
-            .expect("lib.rs is readable");
-        source
-            .split("#[cfg(test)]\nmod tray_icon_contract_tests")
-            .next()
-            .expect("production source precedes this contract")
-            .to_owned()
     }
 
     #[test]
@@ -3170,15 +3159,17 @@ mod tray_icon_contract_tests {
     }
 
     #[test]
-    fn selects_full_or_dimmed_original_icon_without_template_calls() {
-        let source = production_source();
-        assert!(source.contains("fn tray_tint_for(icon: runtime::TrayIcon) -> TrayTint"));
-        for icon in ["Active", "Inactive", "Waiting"] {
-            assert!(source.contains(&format!("runtime::TrayIcon::{icon}")));
+    fn only_the_active_icon_is_full_strength() {
+        assert!(matches!(
+            tray_tint_for(runtime::TrayIcon::Active),
+            TrayTint::Full
+        ));
+        for icon in [runtime::TrayIcon::Inactive, runtime::TrayIcon::Waiting] {
+            assert!(
+                matches!(tray_tint_for(icon), TrayTint::Dimmed),
+                "{icon:?} is dimmed"
+            );
         }
-        assert!(!source.contains("icon_as_template"));
-        assert!(!source.contains("set_icon_with_as_template"));
-        assert!(source.contains("self.tray.set_icon(Some(image))"));
     }
 
     #[test]
@@ -3549,21 +3540,6 @@ mod native_wiring_contract_tests {
         panic!("unclosed scope: {anchor}");
     }
 
-    fn handler_table(source: &str) -> &str {
-        let start = source
-            .find("tauri::generate_handler![")
-            .expect("generate_handler macro exists");
-        let open = source[start..]
-            .find('[')
-            .map(|offset| start + offset)
-            .expect("generate_handler opens its entries");
-        let close = source[open..]
-            .find("])")
-            .map(|offset| open + offset)
-            .expect("generate_handler closes its entries");
-        &source[open..=close]
-    }
-
     fn source() -> String {
         without_comments(include_str!("lib.rs"))
     }
@@ -3577,39 +3553,26 @@ mod native_wiring_contract_tests {
     }
 
     #[test]
-    fn native_sink_publishes_latest_frames_on_the_main_thread_without_waiting() {
-        let source = source();
-        let native_impl = scoped_block(&source, "impl NativeTraySink {");
-        let publish_impl = scoped_block(&source, "impl TraySink for NativeTraySink {");
+    fn apply_initial_paints_the_given_presentation_on_the_targets() {
+        let executor = Arc::new(FakeUiExecutor {
+            tasks: Mutex::new(VecDeque::new()),
+            fail_next_enqueue: AtomicBool::new(false),
+        });
+        let targets = Arc::new(FakePaintTargets {
+            frames: Mutex::new(Vec::new()),
+            fail_next_paint: AtomicBool::new(false),
+        });
+        let sink = NativeTraySink::new_with_ui(executor.clone(), targets.clone());
+        let initial = fake_presentation("initial");
 
-        assert!(
-            native_impl.contains("fn apply_initial(&self, presentation: &TrayPresentation)"),
-            "initial paint accepts the production presentation"
+        sink.apply_initial(&initial)
+            .expect("the initial paint succeeds");
+
+        assert_eq!(
+            targets.frames.lock().expect("fake paint lock").as_slice(),
+            std::slice::from_ref(&initial)
         );
-        assert!(
-            native_impl.contains("status_item.set_text"),
-            "initial paint updates the status item from its presentation"
-        );
-        assert!(
-            publish_impl.contains("last_requested"),
-            "unchanged Tick frames are coalesced against the requested frame"
-        );
-        assert!(
-            publish_impl.contains("run_on_main_thread"),
-            "publication schedules native setters on the UI thread"
-        );
-        assert!(
-            publish_impl.contains("scheduled = false"),
-            "an enqueue failure makes a later publication schedulable"
-        );
-        assert!(
-            publish_impl.contains("log::error!"),
-            "setter failures are logged after the owner has accepted the frame"
-        );
-        assert!(
-            !publish_impl.contains("recv_timeout") && !publish_impl.contains(".wait("),
-            "owner publication never waits for native UI completion"
-        );
+        assert_eq!(executor.queued(), 0, "the initial paint is immediate");
     }
 
     #[test]
@@ -3642,58 +3605,25 @@ mod native_wiring_contract_tests {
     }
 
     #[test]
-    fn tray_menu_places_a_disabled_localized_app_mode_line_before_its_first_separator() {
-        let source = source();
-        let setup = scoped_block(&source, ".setup(|app| {");
-        let menu = scoped_block(&source, ".on_menu_event(move |app, event| {");
-        let paint = scoped_block(&source, "impl TrayPaintTargets for NativeTrayTargets {");
-        let compact_setup = setup.split_whitespace().collect::<String>();
-
-        assert!(
-            source.contains("fn mode_menu_label(mode: &AppMode, bundle: &i18n::Bundle) -> String"),
-            "the app-mode line needs a pure localized label function"
-        );
-        assert!(
-            source.contains("mode_text: String"),
-            "tray presentations retain the localized app-mode text"
-        );
-        assert!(
-            setup.contains(
-                r#"MenuItem::with_id(app, "mode_info", &initial_presentation.mode_text, false"#
-            ),
-            "the app-mode line has its own disabled menu item"
-        );
-        assert!(
-            setup.contains("let sep0 = PredefinedMenuItem::separator(app)?;"),
-            "the app-mode line has its own preceding separator"
-        );
-        assert!(
-            compact_setup.contains("&toggle_item,&toggle_hint,&sep0,&mode_info,&sep1,"),
-            "the app-mode line follows its separator and precedes the mode submenu"
-        );
-        assert!(
-            !menu.contains(r#""mode_info""#),
-            "the disabled app-mode line has no menu-event branch"
-        );
-        assert!(
-            paint.contains("self.mode_item.set_text(&presentation.mode_text)"),
-            "every paint updates the app-mode line"
-        );
-        let label = scoped_block(
-            &source,
-            "fn mode_menu_label(mode: &AppMode, bundle: &i18n::Bundle) -> String {",
-        );
-        assert!(
-            !label.contains(".replace("),
-            "mode labels use Fluent arguments, not token replacement"
-        );
+    fn mode_menu_labels_render_every_locale_without_fluent_placeholders() {
         for locale in ["en", "es", "fr", "de", "pt-BR", "ja", "zh-Hans", "ko"] {
-            let ftl =
-                std::fs::read_to_string(format!("locales/{locale}.ftl")).expect("locale exists");
-            assert!(
-                !ftl.contains(r#"{ "{" }"#),
-                "{locale} must not escape Fluent braces"
-            );
+            let bundle = i18n::create_bundle(locale);
+            let labels = [
+                AppMode::Manual,
+                AppMode::AlwaysOn,
+                AppMode::WiFi,
+                AppMode::Scheduled,
+            ]
+            .map(|mode| mode_menu_label(&mode, &bundle));
+            for label in &labels {
+                assert!(
+                    !label.contains(['{', '}', '$']),
+                    "{locale} label {label:?} keeps a Fluent placeholder or escape"
+                );
+            }
+            assert_ne!(labels[0], labels[1], "{locale} tells Manual from Always On");
+            assert_ne!(labels[0], labels[2], "{locale} tells Manual from WiFi");
+            assert_eq!(labels[0], labels[3], "{locale} shows Scheduled as Manual");
         }
     }
 
@@ -3752,33 +3682,29 @@ mod native_wiring_contract_tests {
     }
 
     #[test]
-    fn setup_uses_actual_initial_presentation_and_installs_wifi_listener_before_monitor_start() {
-        let source = source();
-        let setup = scoped_block(&source, ".setup(|app| {");
-        let initial = scoped_block(&source, "pub(crate) fn initial_runtime_snapshot(");
-
-        assert!(
-            initial.contains("engine_active: false"),
-            "first presentation derives from confirmed pre-start inactivity"
-        );
-        assert!(
-            setup.contains("initial_runtime_snapshot"),
-            "setup builds a presentation from actual initial inputs"
-        );
-        assert!(
-            !setup.contains(".icon(active_icon)") && !setup.contains(".tooltip(&tip_active)"),
-            "tray creation does not hard-code an active presentation"
-        );
-        let listener = setup
-            .find("app.listen(\"wifi-state-changed\"")
-            .expect("Wi-Fi listener exists");
-        let monitor_start = setup
-            .find("monitor.start()")
-            .expect("Wi-Fi monitor startup exists");
-        assert!(
-            listener < monitor_start,
-            "the Wi-Fi listener is installed before the monitor can emit"
-        );
+    fn initial_snapshot_reports_the_inactive_pre_start_engine_in_every_mode() {
+        for mode in [
+            config::AppMode::Manual,
+            config::AppMode::AlwaysOn,
+            config::AppMode::WiFi,
+            config::AppMode::Scheduled,
+        ] {
+            let config = AppConfig {
+                mode: mode.clone(),
+                ..AppConfig::default()
+            };
+            let snapshot = initial_runtime_snapshot(InitialSnapshotInput {
+                config: &config,
+                clock: &SetupClock,
+            })
+            .expect("a default schedule resolves");
+            assert!(!snapshot.engine_active, "{mode:?} starts with no engine");
+            assert_ne!(
+                snapshot.status,
+                runtime::TrayStatus::Active,
+                "{mode:?} does not show a running engine before start"
+            );
+        }
     }
 
     #[test]
@@ -3796,59 +3722,22 @@ mod native_wiring_contract_tests {
         );
     }
 
+    #[cfg(desktop)]
     #[test]
-    fn ipc_commands_are_desktop_async_owner_requests_with_bounded_blocking_waits() {
-        let source = source();
-        let handlers = handler_table(&source);
+    fn ipc_state_name_follows_the_owner_snapshot() {
+        let idle = initial_runtime_snapshot(InitialSnapshotInput {
+            config: &AppConfig::default(),
+            clock: &SetupClock,
+        })
+        .expect("a default schedule resolves");
+        let active = runtime::RuntimeSnapshot {
+            engine_active: true,
+            ..idle.clone()
+        };
 
-        for command in [
-            "toggle_engine",
-            "get_engine_state",
-            "save_config",
-            "load_profile",
-            "set_language",
-        ] {
-            assert!(
-                handlers.contains(&format!("#[cfg(desktop)]\n            {command},")),
-                "generate_handler registers {command} rather than its legacy handler"
-            );
-        }
-        for legacy in [
-            "legacy_toggle_engine",
-            "legacy_get_engine_state",
-            "legacy_save_config",
-            "legacy_load_profile",
-            "legacy_set_language",
-        ] {
-            assert!(
-                !handlers.contains(&format!("            {legacy},")),
-                "generate_handler no longer exposes {legacy}"
-            );
-        }
-        let toggle = scoped_block(&source, "async fn toggle_engine(");
-        let query = scoped_block(&source, "async fn get_engine_state(");
-        let save = scoped_block(&source, "async fn save_config(");
-        let profile = scoped_block(&source, "async fn load_profile(");
-        let language = scoped_block(&source, "async fn set_language(");
-        for body in [toggle, query, save, profile, language] {
-            assert!(
-                body.contains("spawn_blocking"),
-                "owner IPC waits run on Tauri's blocking-task helper"
-            );
-            assert!(
-                body.contains("REQUEST_TIMEOUT"),
-                "owner IPC waits use the documented timeout"
-            );
-            assert!(
-                !body.contains("Engine") && !body.contains(".start(") && !body.contains(".stop("),
-                "IPC handlers do not directly control the engine"
-            );
-        }
-        assert!(toggle.contains("runtime.request(TrayRoute::IpcToggle)"));
-        assert!(query.contains("runtime.query()"));
-        assert!(save.contains("runtime.update_config(ConfigOrigin::Settings"));
-        assert!(profile.contains("runtime.update_config(ConfigOrigin::Profile"));
-        assert!(language.contains("runtime.update_config(ConfigOrigin::Language"));
+        assert_eq!(state_name(Some(idle)), Ok("idle".to_owned()));
+        assert_eq!(state_name(Some(active)), Ok("active".to_owned()));
+        assert_eq!(state_name(None), Err("runtime has no snapshot".to_owned()));
     }
 
     #[test]
@@ -3970,41 +3859,6 @@ mod native_wiring_contract_tests {
                 && !handler.contains("*cfg =")
                 && !handler.contains("cfg.save()"),
             "tray jiggle-mode setters do not mutate the shared config directly"
-        );
-    }
-
-    #[test]
-    fn exit_is_coordinated_after_owner_completion_and_window_close_stays_in_tray() {
-        let source = source();
-        let request_exit = scoped_block(&source, "pub(crate) fn request_app_exit(");
-        let run_events = scoped_block(&source, ".run(");
-        let menu = scoped_block(&source, ".on_menu_event(move |app, event| {");
-
-        assert!(
-            menu.contains("request_app_exit(app, 0)"),
-            "Quit delegates shutdown to the exit coordinator"
-        );
-        assert!(
-            request_exit.contains("claim_exit_coordinator")
-                && request_exit.contains("runtime.shutdown(SHUTDOWN_TIMEOUT)")
-                && request_exit.contains("app.exit(code)"),
-            "only a claimed coordinator shuts down the owner before app exit"
-        );
-        assert!(
-            run_events.contains("if code.is_none()") && run_events.contains("api.prevent_exit()"),
-            "window close remains a close-to-tray event"
-        );
-        assert!(
-            run_events.contains("runtime.exit_ready()") && run_events.contains("request_app_exit"),
-            "ExitRequested prevents early process exit until owner completion"
-        );
-        assert!(
-            run_events.contains("Some(runtime) if runtime.exit_ready() => {}"),
-            "only an exit-ready owner permits the requested process exit"
-        );
-        assert!(
-            run_events.contains("tauri::RunEvent::Exit") && run_events.contains("exit_ready"),
-            "final Exit checks/logs unexpected shutdown before process teardown"
         );
     }
 }

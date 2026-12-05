@@ -1699,44 +1699,42 @@ mod tests {
     }
 
     #[test]
-    fn update_config_serializes_a_candidate_before_its_owner_command() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let spawned = RuntimeHandle::spawn(owner_start(calls));
+    fn update_config_persists_a_candidate_before_delivering_it_to_the_owner() {
+        let (handle, receiver) = RuntimeHandle::for_config_transaction(OwnerShared::new(
+            Arc::new(Mutex::new(AppConfig::default())),
+            Arc::new(Mutex::new(crate::i18n::create_bundle("en"))),
+            Mutex::new(()),
+        ));
+        let mut persisted = None;
 
-        assert!(
-            spawned.is_ok(),
-            "owner spawn must create the transport thread"
-        );
-        let handle = spawned.expect("assertion above establishes owner availability");
-        let pending = handle
-            .update_config(
+        handle
+            .update_config_with(
                 ConfigOrigin::Language,
                 |config| {
                     config.language = "es".to_owned();
                     Ok(())
                 },
                 |_, _| {},
+                |candidate| {
+                    assert!(
+                        matches!(receiver.0.try_recv(), Err(mpsc::TryRecvError::Empty)),
+                        "the owner must not receive the candidate before it is persisted"
+                    );
+                    persisted = Some(candidate);
+                    Ok(())
+                },
             )
-            .expect("durable candidate queues its matching config command");
+            .expect("a persisted candidate is delivered to the owner");
 
-        assert!(
-            pending.wait(TEST_EVENT_TIMEOUT).is_ok(),
-            "owner accepts the saved snapshot"
-        );
-
-        let source = include_str!("owner.rs");
-        let update_config = &source[source
-            .find("pub(crate) fn update_config")
-            .expect("update_config remains defined")..];
-        assert!(
-            update_config
-                .find("persist_config_with(&candidate, AppConfig::save)")
-                .expect("candidate is saved")
-                < update_config
-                    .find("OwnerCommand::Config")
-                    .expect("owner receives the saved candidate"),
-            "disk persistence precedes runtime configuration delivery"
-        );
+        let persisted = persisted.expect("the candidate was persisted");
+        match receiver.0.try_recv() {
+            Ok(OwnerCommand::Config { origin, config, .. }) => {
+                assert_eq!(origin, ConfigOrigin::Language);
+                assert_eq!(config.language, "es");
+                assert_eq!(config.language, persisted.language);
+            }
+            _ => panic!("the owner receives the persisted candidate as a config command"),
+        }
     }
 
     #[test]
@@ -2615,20 +2613,56 @@ mod tests {
     }
 
     #[test]
-    fn route_reply_builds_its_bundle_from_the_accepted_language() {
-        let source = include_str!("owner.rs");
-        let route_start = source
-            .find("fn route_reply(")
-            .expect("route reply remains defined");
-        let route_reply = &source[route_start
-            ..source[route_start..]
-                .find("fn send_reply(")
-                .map(|offset| route_start + offset)
-                .expect("route reply has a bounded production scope")];
+    fn route_reply_renders_with_the_accepted_configuration_language() {
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(utc(2026, 3, 2, 8, 0)));
+        let config = AppConfig {
+            language: "es".to_owned(),
+            mode: AppMode::AlwaysOn,
+            ..AppConfig::default()
+        };
+        let mut supervisor = Supervisor::new();
+        let mut backend = SharedRecordingBackend {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            active: Arc::new(Mutex::new(false)),
+        };
+        let mut sink = RecordingSink::default();
 
+        route_reply(
+            TrayRoute::Startup,
+            &config,
+            &clock,
+            &mut supervisor,
+            &mut backend,
+            &mut sink,
+        );
+
+        let frames = sink.frames.lock().expect("test sink lock");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].1.mode_text, "Modo: Siempre activo");
+    }
+
+    #[test]
+    fn only_one_exit_coordinator_is_claimed_and_claiming_closes_the_runtime() {
+        let (handle, _receiver) = RuntimeHandle::for_config_transaction(OwnerShared::new(
+            Arc::new(Mutex::new(AppConfig::default())),
+            Arc::new(Mutex::new(crate::i18n::create_bundle("en"))),
+            Mutex::new(()),
+        ));
+
+        assert!(!handle.is_closing());
+        assert!(handle.claim_exit_coordinator());
         assert!(
-            route_reply.contains("bundle: &create_bundle(&config.language)"),
-            "each route renders with its accepted configuration language"
+            handle.is_closing(),
+            "the claimant closes the runtime to new work"
+        );
+        assert!(
+            !handle.claim_exit_coordinator(),
+            "a second exit request does not start another coordinator"
+        );
+        handle.release_exit_coordinator();
+        assert!(
+            handle.claim_exit_coordinator(),
+            "a released claim can be taken again"
         );
     }
 
