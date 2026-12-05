@@ -1,5 +1,7 @@
 use super::event_loop::owner_loop;
-use super::{ConfigOrigin, OwnerCommand, OwnerStart, PendingReply, Shared, WifiObservation};
+use super::{
+    ConfigOrigin, OwnerCommand, OwnerStart, PendingReply, Shared, WifiObservation, REQUEST_TIMEOUT,
+};
 use crate::config::AppConfig;
 use crate::i18n::create_bundle;
 use crate::tray::presentation::TrayRoute;
@@ -275,4 +277,27 @@ impl RuntimeHandle {
             .exit_coordinator_running
             .store(false, Ordering::Release);
     }
+}
+
+/// Run one configuration change through the runtime owner and wait for its outcome.
+/// `edit` and `effects` are the steps that differ per command; `task` names the blocking task
+/// in the error returned when it fails to run.
+pub(crate) async fn commit_config<F, E>(
+    runtime: &RuntimeHandle,
+    origin: ConfigOrigin,
+    edit: F,
+    effects: E,
+    task: &'static str,
+) -> Result<(), String>
+where
+    F: FnOnce(&mut AppConfig) -> Result<(), String> + Send + 'static,
+    E: FnOnce(&AppConfig, &AppConfig) + Send + 'static,
+{
+    let runtime = runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pending = runtime.update_config(origin, edit, effects)?;
+        pending.wait(REQUEST_TIMEOUT)?.error.map_or(Ok(()), Err)
+    })
+    .await
+    .map_err(|error| format!("{task} task failed: {error}"))?
 }

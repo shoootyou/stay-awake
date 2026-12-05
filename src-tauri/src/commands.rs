@@ -1,5 +1,7 @@
 use crate::config::{AppConfig, Profile};
 use crate::i18n::{self, Bundle as I18nBundle};
+#[cfg(desktop)]
+use crate::owner::commit_config;
 use crate::platform::PermissionChecker;
 #[cfg(desktop)]
 use crate::tray::presentation::TrayRoute;
@@ -96,33 +98,6 @@ pub(crate) fn list_profiles(
         .lock()
         .map_err(|e| format!("Config lock poisoned: {}", e))?;
     Ok(cfg.profiles.clone())
-}
-
-/// Run one configuration change through the runtime owner and wait for its outcome.
-/// `edit` and `effects` are the steps that differ per command; `task` names the blocking task
-/// in the error returned when it fails to run.
-#[cfg(desktop)]
-pub(crate) async fn commit_config<F, E>(
-    runtime: &owner::RuntimeHandle,
-    origin: owner::ConfigOrigin,
-    edit: F,
-    effects: E,
-    task: &'static str,
-) -> Result<(), String>
-where
-    F: FnOnce(&mut AppConfig) -> Result<(), String> + Send + 'static,
-    E: FnOnce(&AppConfig, &AppConfig) + Send + 'static,
-{
-    let runtime = runtime.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let pending = runtime.update_config(origin, edit, effects)?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
-    .await
-    .map_err(|error| format!("{task} task failed: {error}"))?
 }
 
 #[cfg(desktop)]

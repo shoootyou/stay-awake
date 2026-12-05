@@ -1,7 +1,6 @@
-use crate::commands::commit_config;
 use crate::config::{AppConfig, JiggleMode};
 use crate::i18n;
-use crate::owner::{self, ConfigOrigin};
+use crate::owner::{self, commit_config, ConfigOrigin};
 use crate::platform::PermissionChecker;
 use crate::tray::presentation::{
     accessibility_ok_key, accessibility_warn_key, TrayPresentation, TrayRoute,

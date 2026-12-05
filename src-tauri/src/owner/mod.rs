@@ -16,7 +16,7 @@ mod handle;
 mod tests;
 mod time;
 
-pub(crate) use handle::RuntimeHandle;
+pub(crate) use handle::{commit_config, RuntimeHandle};
 
 use crate::config::AppConfig;
 use crate::i18n::Bundle;
