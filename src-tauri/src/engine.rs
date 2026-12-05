@@ -39,25 +39,6 @@ struct WorkerSnapshot {
     policy: JigglePolicy,
 }
 
-#[cfg(test)]
-pub fn is_within_schedule(config: &AppConfig) -> bool {
-    if !config.schedule_enabled {
-        return true;
-    }
-    let clock = SystemClock;
-    let schedule = match Schedule::from_config(config) {
-        Ok(schedule) => schedule,
-        Err(_) => return false,
-    };
-    evaluate_schedule(ScheduleInput {
-        schedule: &schedule,
-        at: clock.now(),
-        clock: &clock,
-    })
-    .map(|evaluation| evaluation.in_window())
-    .unwrap_or(false)
-}
-
 pub struct Engine {
     state: EngineState,
     mouse_driver: Arc<dyn MouseDriver>,

@@ -1,7 +1,3 @@
-#[cfg(test)]
-use crate::config::AppConfig;
-#[cfg(test)]
-use crate::engine;
 use crate::owner;
 
 pub(crate) type PostSpawnStep<'a> = Box<dyn FnOnce() -> Result<(), String> + 'a>;
@@ -30,21 +26,15 @@ where
 }
 
 #[cfg(test)]
-fn is_within_schedule(cfg: &AppConfig) -> bool {
-    cfg.schedule_enabled && engine::is_within_schedule(cfg)
-}
-
-#[cfg(test)]
 mod tests {
     /*
      * @spec-handoff
-     * @interface run_post_spawn_steps(); is_within_schedule()
+     * @interface run_post_spawn_steps()
      * @behavior
      *   - A setup step that fails after the owner spawns shuts the owner down first.
-     *   - Disabled schedules do not permit scheduled autostart.
      */
     use super::*;
-    use crate::config;
+    use crate::config::{self, AppConfig};
     use crate::i18n;
     use crate::runtime;
     use crate::test_support::SetupClock;
@@ -190,14 +180,5 @@ mod tests {
         runtime
             .shutdown(owner::SHUTDOWN_TIMEOUT)
             .expect("test owner cleanup succeeds");
-    }
-
-    #[test]
-    fn disabled_schedule_does_not_trigger_scheduled_autostart() {
-        let config = AppConfig {
-            schedule_enabled: false,
-            ..AppConfig::default()
-        };
-        assert!(!is_within_schedule(&config));
     }
 }
