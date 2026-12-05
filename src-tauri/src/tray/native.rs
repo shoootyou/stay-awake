@@ -128,16 +128,7 @@ impl NativeTraySink {
     }
 
     pub(crate) fn apply_initial(&self, presentation: &TrayPresentation) -> Result<(), String> {
-        let status_item = InitialStatusItem(&*self.targets);
-        status_item.set_text(presentation)
-    }
-}
-
-struct InitialStatusItem<'a>(&'a dyn TrayPaintTargets);
-
-impl InitialStatusItem<'_> {
-    fn set_text(&self, presentation: &TrayPresentation) -> Result<(), String> {
-        self.0.paint(presentation)
+        self.targets.paint(presentation)
     }
 }
 
@@ -178,7 +169,6 @@ impl TraySink for NativeTraySink {
                 .mailbox
                 .lock()
                 .map_err(|_| "paint mailbox lock poisoned".to_owned())?;
-            let _last_requested = &mailbox.last_requested;
             queue_paint(&mut mailbox, route, presentation.clone())
         };
         if matches!(decision, PaintQueueDecision::Coalesced) {
