@@ -1,4 +1,5 @@
-use crate::config::JiggleMode;
+use crate::commands::commit_config;
+use crate::config::{AppConfig, JiggleMode};
 use crate::i18n;
 use crate::owner::{self, ConfigOrigin};
 use crate::platform::PermissionChecker;
@@ -32,18 +33,19 @@ pub(crate) fn on_menu_event(
     if let Some(jiggle_mode) = jiggle_mode {
         if let Some(runtime) = app.try_state::<owner::RuntimeHandle>() {
             let runtime = runtime.inner().clone();
-            std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
-                let pending = runtime.update_config(
+            std::mem::drop(tauri::async_runtime::spawn(async move {
+                let edit = |config: &mut AppConfig| {
+                    config.jiggle_mode = jiggle_mode;
+                    Ok(())
+                };
+                let result = commit_config(
+                    &runtime,
                     ConfigOrigin::Other,
-                    |config| {
-                        config.jiggle_mode = jiggle_mode;
-                        Ok(())
-                    },
+                    edit,
                     |_, _| {},
-                );
-                let result = pending
-                    .and_then(|pending| pending.wait(owner::REQUEST_TIMEOUT))
-                    .and_then(|reply| reply.error.map_or(Ok(()), Err));
+                    "jiggle mode",
+                )
+                .await;
                 if let Err(error) = result {
                     log::error!("Jiggle mode update failed: {error}");
                 }
