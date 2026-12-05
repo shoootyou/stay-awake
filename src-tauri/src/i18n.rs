@@ -91,18 +91,18 @@ pub(crate) fn t_with_args(
 }
 
 pub(crate) struct NextWindowInput<'a> {
-    pub(crate) when: chrono::DateTime<chrono::FixedOffset>,
+    pub(crate) when: jiff::ZonedDateTime,
     pub(crate) locale: &'a str,
 }
 
 pub(crate) fn format_next_window(input: NextWindowInput<'_>) -> String {
     let date = match input.locale {
-        "es" | "fr" | "pt-BR" => input.when.format("%d/%m/%Y"),
-        "de" => input.when.format("%d.%m.%Y"),
-        "ja" | "zh-Hans" | "ko" => input.when.format("%Y/%m/%d"),
-        _ => input.when.format("%m/%d/%Y"),
+        "es" | "fr" | "pt-BR" => input.when.strftime("%d/%m/%Y"),
+        "de" => input.when.strftime("%d.%m.%Y"),
+        "ja" | "zh-Hans" | "ko" => input.when.strftime("%Y/%m/%d"),
+        _ => input.when.strftime("%m/%d/%Y"),
     };
-    format!("{date} {}", input.when.format("%H:%M %:z"))
+    format!("{date} {}", input.when.strftime("%H:%M %:z"))
 }
 
 #[cfg(test)]
@@ -118,7 +118,8 @@ mod tests {
      *   - No upcoming window uses its localized message.
      */
     use super::*;
-    use chrono::TimeZone;
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
 
     const LOCALES: [&str; 8] = ["en", "es", "fr", "de", "pt-BR", "ja", "zh-Hans", "ko"];
     const NEW_KEYS: [&str; 17] = [
@@ -237,10 +238,9 @@ mod tests {
 
     #[test]
     fn formats_next_window_and_no_upcoming_window_in_english() {
-        let when = chrono::FixedOffset::east_opt(0)
-            .expect("UTC offset exists")
-            .with_ymd_and_hms(2026, 11, 9, 9, 0, 0)
-            .single()
+        let when = date(2026, 11, 9)
+            .at(9, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .expect("fixed timestamp exists");
         assert_eq!(
             format_next_window(NextWindowInput { when, locale: "en" }),
@@ -254,10 +254,9 @@ mod tests {
 
     #[test]
     fn formats_next_window_with_each_locale_numeric_convention() {
-        let when = chrono::FixedOffset::east_opt(0)
-            .expect("UTC offset exists")
-            .with_ymd_and_hms(2026, 11, 9, 9, 0, 0)
-            .single()
+        let when = date(2026, 11, 9)
+            .at(9, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .expect("fixed timestamp exists");
 
         for (locale, expected) in [
@@ -271,7 +270,10 @@ mod tests {
             ("ko", "2026/11/09 09:00 +00:00"),
         ] {
             assert_eq!(
-                format_next_window(NextWindowInput { when, locale }),
+                format_next_window(NextWindowInput {
+                    when: when.clone(),
+                    locale
+                }),
                 expected,
                 "{locale} uses its contract numeric date order and separator"
             );

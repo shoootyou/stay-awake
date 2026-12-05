@@ -19,6 +19,7 @@ use crate::{
     handle_runtime_route, refresh_tray_status, PresentationInput, RuntimeRouteInput,
     TrayRefreshInput, TrayRoute, TraySink,
 };
+use jiff::Timestamp;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -160,7 +161,7 @@ pub(crate) struct RuntimeHandle {
 
 #[derive(Debug, Clone)]
 pub(crate) struct TimeSample {
-    pub(crate) wall: chrono::DateTime<chrono::Utc>,
+    pub(crate) wall: Timestamp,
     pub(crate) monotonic: Instant,
     pub(crate) offset_seconds: i32,
 }
@@ -188,7 +189,7 @@ impl TimeSource for SystemTimeSource {
     fn sample(&mut self, clock: &dyn Clock) -> TimeSample {
         let wall = clock.now();
         TimeSample {
-            offset_seconds: clock.to_local(wall).offset().local_minus_utc(),
+            offset_seconds: clock.to_local(wall).offset().seconds(),
             wall,
             monotonic: Instant::now(),
         }
@@ -210,8 +211,8 @@ pub(crate) fn detect_time_change(input: TimeChangeInput<'_>) -> bool {
     let wall = input
         .current
         .wall
-        .signed_duration_since(input.previous.wall);
-    let wall = wall.abs().to_std().unwrap_or(Duration::MAX);
+        .duration_since(input.previous.wall)
+        .unsigned_abs();
     monotonic >= Duration::from_secs(2)
         || monotonic.abs_diff(wall) >= Duration::from_secs(2)
         || input.previous.offset_seconds != input.current.offset_seconds
@@ -1092,26 +1093,38 @@ mod tests {
     use super::*;
     use crate::config::AppMode;
     use crate::schedule::LocalResult;
-    use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+    use jiff::civil::{date, DateTime};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, ZonedDateTime};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
     const TEST_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
+    }
+
+    fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+        as_utc(date(year, month, day).at(hour, minute, 0, 0))
+    }
+
     #[derive(Clone)]
-    struct FixedClock(DateTime<Utc>);
+    struct FixedClock(Timestamp);
 
     impl Clock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.0
         }
 
-        fn to_local(&self, instant: DateTime<Utc>) -> DateTime<FixedOffset> {
-            instant.with_timezone(&FixedOffset::east_opt(0).expect("UTC offset exists"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(&self, local: NaiveDateTime) -> LocalResult<DateTime<Utc>> {
-            LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
+            LocalResult::Single(as_utc(local))
         }
     }
 
@@ -1119,15 +1132,12 @@ mod tests {
     fn detects_a_backward_wall_clock_jump_without_a_long_monotonic_wait() {
         let monotonic = Instant::now();
         let previous = TimeSample {
-            wall: Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists"),
+            wall: utc(2026, 3, 2, 8, 0),
             monotonic,
             offset_seconds: 0,
         };
         let current = TimeSample {
-            wall: previous.wall - chrono::Duration::seconds(5),
+            wall: previous.wall - SignedDuration::from_secs(5),
             monotonic: monotonic + Duration::from_millis(250),
             offset_seconds: 0,
         };
@@ -1142,10 +1152,7 @@ mod tests {
     fn detects_forward_offset_and_long_wait_discontinuities_but_not_a_short_steady_wait() {
         let monotonic = Instant::now();
         let previous = TimeSample {
-            wall: Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists"),
+            wall: utc(2026, 3, 2, 8, 0),
             monotonic,
             offset_seconds: 0,
         };
@@ -1156,7 +1163,7 @@ mod tests {
         };
 
         let forward = sample(
-            previous.wall + chrono::Duration::seconds(5),
+            previous.wall + SignedDuration::from_secs(5),
             Duration::from_millis(250),
             0,
         );
@@ -1165,7 +1172,7 @@ mod tests {
             current: &forward,
         }));
         let offset = sample(
-            previous.wall + chrono::Duration::milliseconds(250),
+            previous.wall + SignedDuration::from_millis(250),
             Duration::from_millis(250),
             3600,
         );
@@ -1174,7 +1181,7 @@ mod tests {
             current: &offset,
         }));
         let long_wait = sample(
-            previous.wall + chrono::Duration::seconds(2),
+            previous.wall + SignedDuration::from_secs(2),
             Duration::from_secs(2),
             0,
         );
@@ -1183,7 +1190,7 @@ mod tests {
             current: &long_wait,
         }));
         let steady = sample(
-            previous.wall + chrono::Duration::milliseconds(250),
+            previous.wall + SignedDuration::from_millis(250),
             Duration::from_millis(250),
             0,
         );
@@ -1289,13 +1296,10 @@ mod tests {
 
     fn steady_time_samples(count: usize) -> VecDeque<TimeSample> {
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         (0..count)
             .map(|index| TimeSample {
-                wall: wall + chrono::Duration::milliseconds((index * 250) as i64),
+                wall: wall + SignedDuration::from_millis((index * 250) as i64),
                 monotonic: base + Duration::from_millis((index * 250) as u64),
                 offset_seconds: 0,
             })
@@ -1367,10 +1371,7 @@ mod tests {
         captured_config: AppConfig,
         calls: Arc<Mutex<Vec<&'static str>>>,
     ) -> OwnerStart {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let now = utc(2026, 3, 2, 8, 0);
         OwnerStart {
             config: Arc::new(Mutex::new(captured_config)),
             bundle: Arc::new(Mutex::new(crate::i18n::create_bundle("en"))),
@@ -1459,11 +1460,7 @@ mod tests {
 
     #[test]
     fn configuration_fault_uses_schedule_ownership_for_wifi_and_manual_menu_targets() {
-        let clock: Arc<dyn Clock> = Arc::new(FixedClock(
-            Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed clock exists"),
-        ));
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(utc(2026, 3, 2, 8, 0)));
         for (mode, expected) in [
             (
                 crate::config::AppMode::WiFi,
@@ -2184,10 +2181,7 @@ mod tests {
             let starts = Arc::new(Mutex::new(0));
             let backend_active = active.clone();
             let backend_starts = starts.clone();
-            let now = Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists");
+            let now = utc(2026, 3, 2, 8, 0);
             let initial = AppConfig {
                 mode,
                 ..scheduled_active_config()
@@ -2304,10 +2298,7 @@ mod tests {
             let backend_active = active.clone();
             let backend_starts = starts.clone();
             let base = Instant::now();
-            let wall = Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists");
+            let wall = utc(2026, 3, 2, 8, 0);
             let initial = AppConfig {
                 mode: mode.clone(),
                 ..scheduled_active_config()
@@ -2443,10 +2434,7 @@ mod tests {
             let starts = Arc::new(Mutex::new(0));
             let backend_active = active.clone();
             let backend_starts = starts.clone();
-            let wall = Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists");
+            let wall = utc(2026, 3, 2, 8, 0);
             let initial = AppConfig {
                 mode: mode.clone(),
                 ..scheduled_active_config()
@@ -2556,10 +2544,7 @@ mod tests {
         let backend_calls = calls.clone();
         let active = Arc::new(Mutex::new(false));
         let backend_active = active.clone();
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let now = utc(2026, 3, 2, 8, 0);
         let handle = RuntimeHandle::spawn(OwnerStart {
             config: Arc::new(Mutex::new(config)),
             bundle: Arc::new(Mutex::new(crate::i18n::create_bundle("en"))),
@@ -2686,10 +2671,7 @@ mod tests {
 
     #[test]
     fn failed_shutdown_release_does_not_mark_exit_ready() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let now = utc(2026, 3, 2, 8, 0);
         let active = Arc::new(Mutex::new(false));
         let failing_active = active.clone();
         let handle = RuntimeHandle::spawn(OwnerStart {
@@ -2771,11 +2753,7 @@ mod tests {
             starts: backend_starts,
             failures_remaining: 1,
         });
-        let clock: Arc<dyn Clock> = Arc::new(FixedClock(
-            Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists"),
-        ));
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(utc(2026, 3, 2, 8, 0)));
         let errors = Arc::new(Mutex::new(Vec::new()));
         let owner = thread::spawn(move || {
             owner_loop_with_time_source(
@@ -2833,10 +2811,7 @@ mod tests {
             let starts = Arc::new(Mutex::new(0));
             let backend_starts = starts.clone();
             let base = Instant::now();
-            let wall = Utc
-                .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed instant exists");
+            let wall = utc(2026, 3, 2, 8, 0);
             let mut samples = VecDeque::from([
                 TimeSample {
                     wall,
@@ -2844,22 +2819,22 @@ mod tests {
                     offset_seconds: 0,
                 },
                 TimeSample {
-                    wall: wall + chrono::Duration::seconds(6),
+                    wall: wall + SignedDuration::from_secs(6),
                     monotonic: base + Duration::from_millis(250),
                     offset_seconds: 3600,
                 },
                 TimeSample {
-                    wall: wall + chrono::Duration::seconds(6) + chrono::Duration::milliseconds(250),
+                    wall: wall + SignedDuration::from_secs(6) + SignedDuration::from_millis(250),
                     monotonic: base + Duration::from_millis(500),
                     offset_seconds: 3600,
                 },
                 TimeSample {
-                    wall: wall + chrono::Duration::seconds(6) + chrono::Duration::milliseconds(500),
+                    wall: wall + SignedDuration::from_secs(6) + SignedDuration::from_millis(500),
                     monotonic: base + Duration::from_millis(750),
                     offset_seconds: 3600,
                 },
                 TimeSample {
-                    wall: wall + chrono::Duration::seconds(6) + chrono::Duration::milliseconds(750),
+                    wall: wall + SignedDuration::from_secs(6) + SignedDuration::from_millis(750),
                     monotonic: base + Duration::from_secs(1),
                     offset_seconds: 3600,
                 },
@@ -2973,10 +2948,7 @@ mod tests {
         let (entered, entered_receiver) = mpsc::channel();
         let (release, release_receiver) = mpsc::channel();
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         let mut samples = VecDeque::from([
             TimeSample {
                 wall,
@@ -2984,23 +2956,23 @@ mod tests {
                 offset_seconds: 0,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(250),
+                wall: wall + SignedDuration::from_millis(250),
                 monotonic: base + Duration::from_millis(250),
                 offset_seconds: 3600,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(500),
+                wall: wall + SignedDuration::from_millis(500),
                 monotonic: base + Duration::from_millis(500),
                 offset_seconds: 3600,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(750),
+                wall: wall + SignedDuration::from_millis(750),
                 monotonic: base + Duration::from_millis(750),
                 offset_seconds: 3600,
             },
         ]);
         samples.extend((0..8).map(|index| TimeSample {
-            wall: wall + chrono::Duration::milliseconds(1250 + (index * 250) as i64),
+            wall: wall + SignedDuration::from_millis(1250 + (index * 250) as i64),
             monotonic: base + Duration::from_millis(1250 + (index * 250) as u64),
             offset_seconds: 3600,
         }));
@@ -3079,10 +3051,7 @@ mod tests {
         let shared = owner_loop_shared(sender.clone());
         let (route_sender, routes) = mpsc::channel();
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         let mut samples = VecDeque::from([
             TimeSample {
                 wall,
@@ -3090,28 +3059,28 @@ mod tests {
                 offset_seconds: 0,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(250),
+                wall: wall + SignedDuration::from_millis(250),
                 monotonic: base + Duration::from_millis(250),
                 offset_seconds: 0,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(500),
+                wall: wall + SignedDuration::from_millis(500),
                 monotonic: base + Duration::from_millis(500),
                 offset_seconds: 3600,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(750),
+                wall: wall + SignedDuration::from_millis(750),
                 monotonic: base + Duration::from_millis(750),
                 offset_seconds: 3600,
             },
             TimeSample {
-                wall: wall + chrono::Duration::seconds(1),
+                wall: wall + SignedDuration::from_secs(1),
                 monotonic: base + Duration::from_secs(1),
                 offset_seconds: 3600,
             },
         ]);
         samples.extend((0..8).map(|index| TimeSample {
-            wall: wall + chrono::Duration::milliseconds(1250 + (index * 250) as i64),
+            wall: wall + SignedDuration::from_millis(1250 + (index * 250) as i64),
             monotonic: base + Duration::from_millis(1250 + (index * 250) as u64),
             offset_seconds: 3600,
         }));
@@ -3179,10 +3148,7 @@ mod tests {
         let shared = owner_loop_shared(sender.clone());
         let (route_sender, routes) = mpsc::channel();
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         let mut samples = VecDeque::from([
             TimeSample {
                 wall,
@@ -3190,33 +3156,33 @@ mod tests {
                 offset_seconds: 0,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(250),
+                wall: wall + SignedDuration::from_millis(250),
                 monotonic: base + Duration::from_millis(250),
                 offset_seconds: 0,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(500),
+                wall: wall + SignedDuration::from_millis(500),
                 monotonic: base + Duration::from_millis(500),
                 offset_seconds: 3600,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(750),
+                wall: wall + SignedDuration::from_millis(750),
                 monotonic: base + Duration::from_millis(750),
                 offset_seconds: 7200,
             },
             TimeSample {
-                wall: wall + chrono::Duration::seconds(1),
+                wall: wall + SignedDuration::from_secs(1),
                 monotonic: base + Duration::from_secs(1),
                 offset_seconds: 7200,
             },
             TimeSample {
-                wall: wall + chrono::Duration::milliseconds(1250),
+                wall: wall + SignedDuration::from_millis(1250),
                 monotonic: base + Duration::from_millis(1250),
                 offset_seconds: 7200,
             },
         ]);
         samples.extend((0..8).map(|index| TimeSample {
-            wall: wall + chrono::Duration::milliseconds(1500 + (index * 250) as i64),
+            wall: wall + SignedDuration::from_millis(1500 + (index * 250) as i64),
             monotonic: base + Duration::from_millis(1500 + (index * 250) as u64),
             offset_seconds: 7200,
         }));
@@ -3287,17 +3253,14 @@ mod tests {
     fn owner_loop_retries_a_latched_start_after_a_forward_wall_clock_jump() {
         let mut samples = steady_time_samples(2);
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::milliseconds(500),
+            wall: wall + SignedDuration::from_millis(500),
             monotonic: base + Duration::from_millis(500),
             offset_seconds: 0,
         });
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::seconds(6),
+            wall: wall + SignedDuration::from_secs(6),
             monotonic: base + Duration::from_millis(750),
             offset_seconds: 0,
         });
@@ -3309,12 +3272,9 @@ mod tests {
     fn owner_loop_retries_a_latched_start_after_a_backward_wall_clock_jump() {
         let mut samples = steady_time_samples(2);
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::seconds(5),
+            wall: wall + SignedDuration::from_secs(5),
             monotonic: base + Duration::from_millis(500),
             offset_seconds: 0,
         });
@@ -3331,17 +3291,14 @@ mod tests {
     fn owner_loop_retries_a_latched_start_after_a_timezone_offset_change() {
         let mut samples = steady_time_samples(2);
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::milliseconds(500),
+            wall: wall + SignedDuration::from_millis(500),
             monotonic: base + Duration::from_millis(500),
             offset_seconds: 0,
         });
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::milliseconds(750),
+            wall: wall + SignedDuration::from_millis(750),
             monotonic: base + Duration::from_millis(750),
             offset_seconds: 3600,
         });
@@ -3352,16 +3309,13 @@ mod tests {
     #[test]
     fn deadline_due_retries_a_latched_start_only_for_time_discontinuities() {
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
 
         for (label, current, expected_route, expected_starts) in [
             (
                 "forward wall jump",
                 TimeSample {
-                    wall: wall + chrono::Duration::seconds(3),
+                    wall: wall + SignedDuration::from_secs(3),
                     monotonic: base + SUPERVISOR_PERIOD,
                     offset_seconds: 0,
                 },
@@ -3371,7 +3325,7 @@ mod tests {
             (
                 "backward wall jump",
                 TimeSample {
-                    wall: wall - chrono::Duration::seconds(3),
+                    wall: wall - SignedDuration::from_secs(3),
                     monotonic: base + SUPERVISOR_PERIOD,
                     offset_seconds: 0,
                 },
@@ -3381,7 +3335,7 @@ mod tests {
             (
                 "offset change",
                 TimeSample {
-                    wall: wall + chrono::Duration::milliseconds(250),
+                    wall: wall + SignedDuration::from_millis(250),
                     monotonic: base + SUPERVISOR_PERIOD,
                     offset_seconds: 3600,
                 },
@@ -3391,7 +3345,7 @@ mod tests {
             (
                 "steady deadline",
                 TimeSample {
-                    wall: wall + chrono::Duration::milliseconds(250),
+                    wall: wall + SignedDuration::from_millis(250),
                     monotonic: base + SUPERVISOR_PERIOD,
                     offset_seconds: 0,
                 },
@@ -3470,17 +3424,14 @@ mod tests {
     fn owner_loop_keeps_a_sub_threshold_clock_gap_as_an_ordinary_tick() {
         let mut samples = steady_time_samples(2);
         let base = Instant::now();
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::milliseconds(500),
+            wall: wall + SignedDuration::from_millis(500),
             monotonic: base + Duration::from_millis(500),
             offset_seconds: 0,
         });
         samples.push_back(TimeSample {
-            wall: wall + chrono::Duration::milliseconds(1500),
+            wall: wall + SignedDuration::from_millis(1500),
             monotonic: base + Duration::from_millis(750),
             offset_seconds: 0,
         });
@@ -3532,10 +3483,7 @@ mod tests {
         let (entered, entered_receiver) = mpsc::channel();
         let (release, release_receiver) = mpsc::channel();
         let samples = steady_time_samples(10);
-        let wall = Utc
-            .with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let wall = utc(2026, 3, 2, 8, 0);
         let owner = thread::spawn(move || {
             owner_loop_with_time_source(
                 receiver,
@@ -3587,11 +3535,7 @@ mod tests {
                     mode,
                     ..AppConfig::default()
                 },
-                Arc::new(FixedClock(
-                    Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                        .single()
-                        .expect("fixed instant exists"),
-                )),
+                Arc::new(FixedClock(utc(2026, 3, 2, 8, 0))),
                 Box::new(FailingStartBackend {
                     active: Arc::new(Mutex::new(false)),
                     starts: Arc::new(Mutex::new(0)),
@@ -3650,11 +3594,7 @@ mod tests {
                 receiver,
                 Arc::downgrade(&shared),
                 AppConfig::default(),
-                Arc::new(FixedClock(
-                    Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                        .single()
-                        .expect("fixed instant exists"),
-                )),
+                Arc::new(FixedClock(utc(2026, 3, 2, 8, 0))),
                 Box::new(SharedRecordingBackend {
                     calls: Arc::new(Mutex::new(Vec::new())),
                     active: Arc::new(Mutex::new(false)),
@@ -3705,11 +3645,7 @@ mod tests {
                 receiver,
                 Arc::downgrade(&shared),
                 AppConfig::default(),
-                Arc::new(FixedClock(
-                    Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                        .single()
-                        .expect("fixed instant exists"),
-                )),
+                Arc::new(FixedClock(utc(2026, 3, 2, 8, 0))),
                 Box::new(FailingStartBackend {
                     active: Arc::new(Mutex::new(false)),
                     starts: Arc::new(Mutex::new(0)),

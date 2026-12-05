@@ -3841,7 +3841,6 @@ name = "stay-awake"
 version = "1.2.1"
 dependencies = [
  "cc",
- "chrono",
  "core-foundation 0.10.1",
  "core-graphics",
  "dirs 7.0.0",
@@ -3849,6 +3848,7 @@ dependencies = [
  "fluent",
  "fluent-bundle",
  "fluent-langneg 0.14.2",
+ "jiff 1.1.0",
  "log",
  "objc2",
  "objc2-app-kit",

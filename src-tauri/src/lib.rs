@@ -156,7 +156,19 @@ fn build_tray_presentation_with_target(
 #[cfg(test)]
 mod tray_status_menu_contract_tests {
     use super::*;
-    use chrono::{Duration, TimeZone, Utc};
+    use jiff::civil::{date, DateTime};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
+
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
+    }
+
+    fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+        as_utc(date(year, month, day).at(hour, minute, 0, 0))
+    }
 
     fn lifecycle_result(
         schedule_owned: bool,
@@ -164,22 +176,19 @@ mod tray_status_menu_contract_tests {
         active: bool,
         force_on: bool,
     ) -> runtime::TrayStatus {
-        let at = Utc
-            .with_ymd_and_hms(2026, 11, 5, 9, 30, 0)
-            .single()
-            .expect("fixed instant exists");
+        let at = utc(2026, 11, 5, 9, 30);
         let occurrence = schedule::Occurrence {
-            start_day: at.date_naive(),
-            start: at - Duration::minutes(30),
-            end: at + Duration::minutes(30),
+            start_day: at.to_zoned_datetime(TimeZone::UTC).date(),
+            start: at - SignedDuration::from_mins(30),
+            end: at + SignedDuration::from_mins(30),
         };
         let window = schedule::ScheduleEvaluation {
             at,
             current: inside.then_some(occurrence),
             next: Some(schedule::Occurrence {
-                start_day: at.date_naive(),
-                start: at + Duration::hours(1),
-                end: at + Duration::hours(2),
+                start_day: at.to_zoned_datetime(TimeZone::UTC).date(),
+                start: at + SignedDuration::from_hours(1),
+                end: at + SignedDuration::from_hours(2),
             }),
         };
         let override_state = if force_on {
@@ -237,10 +246,7 @@ mod tray_status_menu_contract_tests {
 
     #[test]
     fn advertised_click_result_matches_lifecycle_for_every_reachable_tray_state() {
-        let at = Utc
-            .with_ymd_and_hms(2026, 11, 5, 9, 30, 0)
-            .single()
-            .expect("fixed instant exists");
+        let at = utc(2026, 11, 5, 9, 30);
         for mode in [
             config::AppMode::Manual,
             config::AppMode::AlwaysOn,
@@ -254,14 +260,14 @@ mod tray_status_menu_contract_tests {
                     }
                     let schedule_owned = runtime::schedule_owned(&mode, schedule_enabled);
                     let current = inside.then(|| schedule::Occurrence {
-                        start_day: at.date_naive(),
-                        start: at - Duration::minutes(30),
-                        end: at + Duration::minutes(30),
+                        start_day: at.to_zoned_datetime(TimeZone::UTC).date(),
+                        start: at - SignedDuration::from_mins(30),
+                        end: at + SignedDuration::from_mins(30),
                     });
                     let next = schedule::Occurrence {
-                        start_day: at.date_naive(),
-                        start: at + Duration::hours(1),
-                        end: at + Duration::hours(2),
+                        start_day: at.to_zoned_datetime(TimeZone::UTC).date(),
+                        start: at + SignedDuration::from_hours(1),
+                        end: at + SignedDuration::from_hours(2),
                     };
                     let states = if schedule_owned {
                         if inside {
@@ -948,8 +954,16 @@ mod tray_refresh_contract_tests {
      *   - A language change redraws from the replacement bundle without a lifecycle action.
      */
     use super::*;
-    use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+    use jiff::civil::{date, DateTime};
+    use jiff::tz::TimeZone;
+    use jiff::{Timestamp, ZonedDateTime};
     use schedule::LocalResult;
+
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
+    }
 
     #[derive(Default)]
     struct RecordingSink {
@@ -967,19 +981,19 @@ mod tray_refresh_contract_tests {
         }
     }
 
-    struct FixedClock(DateTime<Utc>);
+    struct FixedClock(Timestamp);
 
     impl schedule::Clock for FixedClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.0
         }
 
-        fn to_local(&self, instant: DateTime<Utc>) -> DateTime<FixedOffset> {
-            instant.with_timezone(&FixedOffset::east_opt(0).expect("UTC offset exists"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(&self, local: NaiveDateTime) -> LocalResult<DateTime<Utc>> {
-            LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
+            LocalResult::Single(as_utc(local))
         }
     }
 
@@ -1014,10 +1028,8 @@ mod tray_refresh_contract_tests {
         fn set_jiggle_policy(&mut self, _: runtime::JigglePolicy) {}
     }
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 3, 2, hour, 0, 0)
-            .single()
-            .expect("fixed instant exists")
+    fn at(hour: i8) -> Timestamp {
+        as_utc(date(2026, 3, 2).at(hour, 0, 0, 0))
     }
 
     fn snapshot(status: runtime::TrayStatus) -> runtime::RuntimeSnapshot {
@@ -1049,7 +1061,7 @@ mod tray_refresh_contract_tests {
         schedule_owned: bool,
     ) -> runtime::RuntimeSnapshot {
         let current = (status == runtime::TrayStatus::Paused).then(|| schedule::Occurrence {
-            start_day: at(10).date_naive(),
+            start_day: at(10).to_zoned_datetime(TimeZone::UTC).date(),
             start: at(9),
             end: at(11),
         });
@@ -3191,8 +3203,20 @@ mod tray_icon_contract_tests {
 #[cfg(test)]
 mod native_wiring_contract_tests {
     use super::*;
-    use chrono::{FixedOffset, NaiveDateTime, TimeZone, Utc};
+    use jiff::civil::{date, DateTime};
+    use jiff::tz::TimeZone;
+    use jiff::{Timestamp, ZonedDateTime};
     use schedule::LocalResult;
+
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
+    }
+
+    fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+        as_utc(date(year, month, day).at(hour, minute, 0, 0))
+    }
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};
@@ -3202,18 +3226,16 @@ mod native_wiring_contract_tests {
     struct SetupClock;
 
     impl schedule::Clock for SetupClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
-            Utc.with_ymd_and_hms(2026, 3, 2, 8, 0, 0)
-                .single()
-                .expect("fixed setup time exists")
+        fn now(&self) -> Timestamp {
+            utc(2026, 3, 2, 8, 0)
         }
 
-        fn to_local(&self, instant: chrono::DateTime<Utc>) -> chrono::DateTime<FixedOffset> {
-            instant.with_timezone(&FixedOffset::east_opt(0).expect("UTC offset exists"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(&self, local: NaiveDateTime) -> LocalResult<chrono::DateTime<Utc>> {
-            LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
+            LocalResult::Single(as_utc(local))
         }
     }
 

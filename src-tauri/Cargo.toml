@@ -30,7 +30,7 @@ fluent = "0.17"
 fluent-bundle = "0.16"
 fluent-langneg = "0.14"
 unic-langid = "0.9"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1"
 tauri-plugin-shell = "2.3.5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
