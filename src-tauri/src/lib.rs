@@ -237,63 +237,41 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(
-            #[allow(unused_variables)]
-            |app, event| {
-                match &event {
-                    tauri::RunEvent::ExitRequested { api, code, .. } => {
-                        if code.is_none() {
-                            api.prevent_exit();
-                        }
-                        #[cfg(desktop)]
-                        if code.is_some() {
-                            match app.try_state::<owner::RuntimeHandle>() {
-                                Some(runtime) if runtime.exit_ready() => {}
-                                Some(_) => {
-                                    api.prevent_exit();
-                                    if let Err(error) =
-                                        exit::request_app_exit(app, code.unwrap_or(0))
-                                    {
-                                        log::error!("Failed to request app exit: {error}");
-                                    }
-                                }
-                                None => {
-                                    api.prevent_exit();
-                                    log::error!("Exit requested before runtime initialization");
-                                }
-                            }
-                        }
-                    }
-                    #[cfg(desktop)]
-                    tauri::RunEvent::Exit
-                        if app
-                            .try_state::<owner::RuntimeHandle>()
-                            .is_some_and(|runtime| !runtime.exit_ready()) =>
-                    {
-                        log::error!("Application exited before runtime shutdown completed");
-                    }
-                    #[cfg(target_os = "macos")]
-                    tauri::RunEvent::Ready => {
-                        // Set Accessory policy AFTER Tauri finishes setup,
-                        // otherwise Tauri overrides it during initialization.
-                        app_windows::configure_macos_app();
-                    }
-                    #[cfg(target_os = "macos")]
-                    tauri::RunEvent::WindowEvent {
-                        event: tauri::WindowEvent::Destroyed,
-                        ..
-                    } => {
-                        // When all windows are closed, revert to Accessory (hide from Dock).
-                        let has_visible_windows = app
-                            .webview_windows()
-                            .values()
-                            .any(|w| w.is_visible().unwrap_or(false));
-                        if !has_visible_windows {
-                            app_windows::set_macos_accessory_app();
-                        }
-                    }
-                    _ => {}
-                }
-            },
-        );
+        .run(|app, event| on_run_event(app, &event));
+}
+
+/// Routes Tauri run events to the modules that own them.
+#[allow(unused_variables)]
+fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    #[cfg(desktop)]
+    exit::on_run_event(app, event);
+    #[cfg(not(desktop))]
+    if let tauri::RunEvent::ExitRequested {
+        api, code: None, ..
+    } = event
+    {
+        api.prevent_exit();
+    }
+    #[cfg(target_os = "macos")]
+    match event {
+        tauri::RunEvent::Ready => {
+            // Set Accessory policy AFTER Tauri finishes setup,
+            // otherwise Tauri overrides it during initialization.
+            app_windows::configure_macos_app();
+        }
+        tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } => {
+            // When all windows are closed, revert to Accessory (hide from Dock).
+            let has_visible_windows = app
+                .webview_windows()
+                .values()
+                .any(|w| w.is_visible().unwrap_or(false));
+            if !has_visible_windows {
+                app_windows::set_macos_accessory_app();
+            }
+        }
+        _ => {}
+    }
 }
