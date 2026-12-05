@@ -16,8 +16,6 @@ use crate::platform::{MouseDriver, PowerInhibitor};
 use crate::runtime::{
     normalize_override, should_jiggle, JiggleInput, JigglePolicy, LifecycleEvent, NormalizeInput,
 };
-#[cfg(test)]
-use crate::schedule::SystemClock;
 use crate::schedule::{evaluate_schedule, Clock, Schedule, ScheduleInput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,15 +49,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    #[cfg(test)]
-    pub fn new(
-        mouse_driver: Box<dyn MouseDriver>,
-        power_inhibitor: Box<dyn PowerInhibitor>,
-        config: Arc<Mutex<AppConfig>>,
-    ) -> Self {
-        Self::new_with_clock(mouse_driver, power_inhibitor, config, Arc::new(SystemClock))
-    }
-
     pub(crate) fn new_with_clock(
         mouse_driver: Box<dyn MouseDriver>,
         power_inhibitor: Box<dyn PowerInhibitor>,
@@ -148,14 +137,6 @@ impl Engine {
 
     pub fn is_active(&self) -> bool {
         self.state == EngineState::Active
-    }
-    #[cfg(test)]
-    pub fn state_name(&self) -> &str {
-        if self.is_active() {
-            "active"
-        } else {
-            "idle"
-        }
     }
 
     pub(crate) fn set_jiggle_policy(&mut self, policy: JigglePolicy) {
@@ -359,12 +340,31 @@ mod tests {
      */
     use super::*;
     use crate::runtime::OverrideState;
+    use crate::schedule::SystemClock;
     use jiff::civil::{date, DateTime};
     use jiff::tz::TimeZone;
     use jiff::{SignedDuration, Timestamp, ZonedDateTime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Instant;
+
+    impl Engine {
+        fn new(
+            mouse_driver: Box<dyn MouseDriver>,
+            power_inhibitor: Box<dyn PowerInhibitor>,
+            config: Arc<Mutex<AppConfig>>,
+        ) -> Self {
+            Self::new_with_clock(mouse_driver, power_inhibitor, config, Arc::new(SystemClock))
+        }
+
+        fn state_name(&self) -> &str {
+            if self.is_active() {
+                "active"
+            } else {
+                "idle"
+            }
+        }
+    }
 
     const WORKER_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
