@@ -87,7 +87,7 @@ const handlerEntries = (source) => {
 const registeredCommands = (source) => {
   const handler = handlerEntries(source);
   const entries = handler.replace(/#\[[^\]]*\]\s*/g, "");
-  return new Set([...entries.matchAll(/^\s*([a-z][a-z0-9_]*)\s*,/gm)].map((match) => match[1]));
+  return new Set([...entries.matchAll(/^\s*(?:[a-z][a-z0-9_]*::)*([a-z][a-z0-9_]*)\s*,/gm)].map((match) => match[1]));
 };
 const dynamicIds = (source) => new Set([...source.matchAll(/(?:\.id\s*=|setAttribute\(\s*["']id["']\s*,)\s*["']([\w-]+)/g)]
   .map((match) => match[1]));
