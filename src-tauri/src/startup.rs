@@ -1,11 +1,113 @@
-use crate::config::AppConfig;
-use crate::owner;
-use crate::shortcut;
-use crate::tray::presentation::TrayRoute;
-use crate::wifi;
-use std::sync::Mutex;
+use crate::config::{AppConfig, JiggleMode};
+use crate::engine::Engine;
+use crate::i18n::{self, Bundle as I18nBundle};
+use crate::platform::{self, PermissionChecker};
+use crate::tray::native::NativeTraySink;
+use crate::tray::presentation::{startup_presentation, TrayRoute};
+use crate::{owner, schedule, setup, shortcut, tray, wifi};
+use std::sync::{Arc, Mutex};
 use tauri::{Listener, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+fn load_config() -> AppConfig {
+    AppConfig::load().unwrap_or_else(|_| {
+        log::info!("No config found; using defaults");
+        let cfg = AppConfig::default();
+        let _ = cfg.save();
+        cfg
+    })
+}
+
+fn warn_if_mouse_modes_cannot_work(config: &AppConfig, has_accessibility: bool) {
+    let needs_mouse = config.jiggle_mode != JiggleMode::PowerOnly;
+    if needs_mouse && !has_accessibility {
+        log::warn!(
+            "Accessibility permission not granted — \
+             mouse jiggle modes will not work until access is granted"
+        );
+    }
+}
+
+fn spawn_runtime(
+    config: &Arc<Mutex<AppConfig>>,
+    bundle: &Arc<Mutex<I18nBundle>>,
+    clock: &Arc<dyn schedule::Clock>,
+    sink: NativeTraySink,
+) -> Result<owner::RuntimeHandle, String> {
+    owner::RuntimeHandle::spawn(owner::OwnerStart {
+        config: Arc::clone(config),
+        bundle: Arc::clone(bundle),
+        clock: Arc::clone(clock),
+        backend_factory: Box::new(|config, clock| {
+            Box::new(Engine::new_with_clock(
+                platform::create_mouse_driver(),
+                platform::create_power_inhibitor(),
+                Arc::new(Mutex::new(config)),
+                clock,
+            ))
+        }),
+        sink: Box::new(sink),
+    })
+}
+
+/// The Tauri setup hook: loads the configuration, wires the shared state, the tray and the
+/// owner, then runs the steps that need the owner to exist.
+pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let loaded_config = load_config();
+    let shared_config: Arc<Mutex<AppConfig>> = Arc::new(Mutex::new(loaded_config.clone()));
+
+    let bundle = i18n::create_bundle(&loaded_config.language);
+
+    let clock: Arc<dyn schedule::Clock> = Arc::new(schedule::SystemClock);
+    let initial_presentation = startup_presentation(&loaded_config, &bundle, clock.as_ref())?;
+    let shared_bundle: Arc<Mutex<I18nBundle>> = Arc::new(Mutex::new(bundle));
+    let perm_checker: Arc<dyn PermissionChecker> = Arc::from(platform::create_permission_checker());
+
+    let has_accessibility = perm_checker.check_accessibility();
+    warn_if_mouse_modes_cannot_work(&loaded_config, has_accessibility);
+
+    // Managed mirrors are read by existing compatibility commands.
+    app.manage(Arc::clone(&shared_config));
+    app.manage(Arc::clone(&perm_checker));
+    app.manage(Arc::clone(&shared_bundle));
+
+    let wifi_monitor = wifi::WifiMonitor::new(Arc::clone(&shared_config), app.handle().clone());
+    let shared_wifi_monitor: Arc<Mutex<wifi::WifiMonitor>> = Arc::new(Mutex::new(wifi_monitor));
+
+    app.manage(Arc::clone(&shared_wifi_monitor));
+
+    forward_wifi_state_to_owner(app);
+
+    let sink = tray::install::install_tray(
+        app,
+        &loaded_config.language,
+        &initial_presentation,
+        &perm_checker,
+        has_accessibility,
+    )?;
+    let runtime = spawn_runtime(&shared_config, &shared_bundle, &clock, sink)?;
+    app.manage(runtime.clone());
+    let post_spawn_steps: Vec<setup::PostSpawnStep<'_>> = vec![Box::new(|| {
+        register_global_shortcut(app.handle(), &loaded_config.global_hotkey)?;
+        app.handle()
+            .plugin(tauri_plugin_autostart::init(
+                tauri_plugin_autostart::MacosLauncher::AppleScript,
+                None,
+            ))
+            .map_err(|error| format!("failed to install autostart plugin: {error}"))?;
+
+        start_wifi_monitor(&shared_config, &shared_wifi_monitor)
+    })];
+    let setup_result = setup::run_post_spawn_steps(&runtime, post_spawn_steps, |runtime| {
+        runtime.shutdown(owner::SHUTDOWN_TIMEOUT)
+    });
+    if let Err(error) = setup_result {
+        return Err(error.into());
+    }
+
+    log::info!("Stay Awake initialised");
+    Ok(())
+}
 
 /// Local mirror of WifiStatePayload used only for deserialization.
 #[derive(serde::Deserialize)]

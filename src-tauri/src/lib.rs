@@ -23,13 +23,8 @@ mod test_support;
 mod tray;
 mod wifi;
 
-use config::{AppConfig, JiggleMode};
-use engine::Engine;
-use i18n::Bundle as I18nBundle;
-use platform::PermissionChecker;
-use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
 use tauri::Manager;
-use tray::presentation::startup_presentation;
 
 /// Build and run the Tauri application (called from `main.rs`).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -75,94 +70,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
-        .setup(|app| {
-            let loaded_config = AppConfig::load().unwrap_or_else(|_| {
-                log::info!("No config found; using defaults");
-                let cfg = AppConfig::default();
-                let _ = cfg.save();
-                cfg
-            });
-            let shared_config: Arc<Mutex<AppConfig>> = Arc::new(Mutex::new(loaded_config.clone()));
-
-            let bundle = i18n::create_bundle(&loaded_config.language);
-
-            let clock: Arc<dyn schedule::Clock> = Arc::new(schedule::SystemClock);
-            let initial_presentation =
-                startup_presentation(&loaded_config, &bundle, clock.as_ref())?;
-            let shared_bundle: Arc<Mutex<I18nBundle>> = Arc::new(Mutex::new(bundle));
-            let perm_checker: Arc<dyn PermissionChecker> =
-                Arc::from(platform::create_permission_checker());
-
-            let has_accessibility = perm_checker.check_accessibility();
-            let needs_mouse = loaded_config.jiggle_mode != JiggleMode::PowerOnly;
-            if needs_mouse && !has_accessibility {
-                log::warn!(
-                    "Accessibility permission not granted — \
-                     mouse jiggle modes will not work until access is granted"
-                );
-            }
-
-            // Managed mirrors are read by existing compatibility commands.
-            app.manage(Arc::clone(&shared_config));
-            app.manage(Arc::clone(&perm_checker));
-            app.manage(Arc::clone(&shared_bundle));
-
-            let wifi_monitor =
-                wifi::WifiMonitor::new(Arc::clone(&shared_config), app.handle().clone());
-            let shared_wifi_monitor: Arc<Mutex<wifi::WifiMonitor>> =
-                Arc::new(Mutex::new(wifi_monitor));
-
-            app.manage(Arc::clone(&shared_wifi_monitor));
-
-            startup::forward_wifi_state_to_owner(app);
-
-            #[cfg(desktop)]
-            {
-                let sink = tray::install::install_tray(
-                    app,
-                    &loaded_config.language,
-                    &initial_presentation,
-                    &perm_checker,
-                    has_accessibility,
-                )?;
-                let runtime = owner::RuntimeHandle::spawn(owner::OwnerStart {
-                    config: Arc::clone(&shared_config),
-                    bundle: Arc::clone(&shared_bundle),
-                    clock: Arc::clone(&clock),
-                    backend_factory: Box::new(|config, clock| {
-                        Box::new(Engine::new_with_clock(
-                            platform::create_mouse_driver(),
-                            platform::create_power_inhibitor(),
-                            Arc::new(Mutex::new(config)),
-                            clock,
-                        ))
-                    }),
-                    sink: Box::new(sink),
-                })?;
-                app.manage(runtime.clone());
-                let post_spawn_steps: Vec<setup::PostSpawnStep<'_>> = vec![Box::new(|| {
-                    startup::register_global_shortcut(app.handle(), &loaded_config.global_hotkey)?;
-                    app.handle()
-                        .plugin(tauri_plugin_autostart::init(
-                            tauri_plugin_autostart::MacosLauncher::AppleScript,
-                            None,
-                        ))
-                        .map_err(|error| format!("failed to install autostart plugin: {error}"))?;
-
-                    startup::start_wifi_monitor(&shared_config, &shared_wifi_monitor)
-                })];
-                let setup_result =
-                    setup::run_post_spawn_steps(&runtime, post_spawn_steps, |runtime| {
-                        runtime.shutdown(owner::SHUTDOWN_TIMEOUT)
-                    });
-                if let Err(error) = setup_result {
-                    return Err(error.into());
-                }
-            }
-
-            log::info!("Stay Awake initialised");
-            Ok(())
-        })
+        .setup(startup::setup)
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| on_run_event(app, &event));
