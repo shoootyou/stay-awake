@@ -74,7 +74,7 @@ pub(crate) fn install_tray(
 /// makes the failure actionable by naming the missing package on stderr
 /// before the process goes down.
 #[cfg(target_os = "linux")]
-pub(crate) fn install_panic_hook() {
+fn install_panic_hook() {
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         previous_hook(info);

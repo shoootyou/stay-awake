@@ -3,7 +3,7 @@ use tauri::Manager;
 
 /// What an exit request does to the process.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ExitAction {
+enum ExitAction {
     /// The owner already finished shutting down: let the process exit.
     Allow,
     /// An exit with no code is a window close: stay in the tray.
@@ -14,7 +14,7 @@ pub(crate) enum ExitAction {
     RuntimeMissing,
 }
 
-pub(crate) fn exit_action(code: Option<i32>, runtime: Option<&owner::RuntimeHandle>) -> ExitAction {
+fn exit_action(code: Option<i32>, runtime: Option<&owner::RuntimeHandle>) -> ExitAction {
     match (code, runtime) {
         (None, _) => ExitAction::PreventExit,
         (Some(_), Some(runtime)) if runtime.exit_ready() => ExitAction::Allow,

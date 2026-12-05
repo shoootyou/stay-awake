@@ -12,7 +12,7 @@ use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::Manager;
 
 /// Maps a tray mode-submenu item id to the jiggle mode it selects.
-pub(crate) fn jiggle_mode_for_menu_id(id: &str) -> Option<JiggleMode> {
+fn jiggle_mode_for_menu_id(id: &str) -> Option<JiggleMode> {
     match id {
         "mode_power" => Some(JiggleMode::PowerOnly),
         "mode_subtle" => Some(JiggleMode::MouseSubtle),

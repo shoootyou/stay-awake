@@ -46,22 +46,22 @@ pub(crate) struct NativeTrayTargets {
     pub(crate) images: TrayImages,
 }
 
-pub(crate) trait TrayPaintTargets: Send + Sync {
+trait TrayPaintTargets: Send + Sync {
     fn paint(&self, presentation: &TrayPresentation) -> Result<(), String>;
 }
 
-pub(crate) struct PaintMailbox {
+struct PaintMailbox {
     pending: Option<(TrayRoute, TrayPresentation)>,
     last_requested: Option<TrayPresentation>,
     scheduled: bool,
 }
 
-pub(crate) enum PaintQueueDecision {
+enum PaintQueueDecision {
     Coalesced,
     Enqueue,
 }
 
-pub(crate) fn queue_paint(
+fn queue_paint(
     mailbox: &mut PaintMailbox,
     route: TrayRoute,
     presentation: TrayPresentation,
@@ -79,14 +79,12 @@ pub(crate) fn queue_paint(
     }
 }
 
-pub(crate) fn take_pending_paint(
-    mailbox: &mut PaintMailbox,
-) -> Option<(TrayRoute, TrayPresentation)> {
+fn take_pending_paint(mailbox: &mut PaintMailbox) -> Option<(TrayRoute, TrayPresentation)> {
     mailbox.scheduled = false;
     mailbox.pending.take()
 }
 
-pub(crate) trait UiExecutor: Send + Sync {
+trait UiExecutor: Send + Sync {
     fn run_on_main_thread(&self, task: Box<dyn FnOnce() + Send>) -> Result<(), String>;
 }
 
@@ -112,10 +110,7 @@ impl NativeTraySink {
     }
 
     /// Lets crate tests drive mailbox and paint failures without a native event loop.
-    pub(crate) fn new_with_ui(
-        executor: Arc<dyn UiExecutor>,
-        targets: Arc<dyn TrayPaintTargets>,
-    ) -> Self {
+    fn new_with_ui(executor: Arc<dyn UiExecutor>, targets: Arc<dyn TrayPaintTargets>) -> Self {
         Self {
             targets,
             mailbox: Arc::new(Mutex::new(PaintMailbox {

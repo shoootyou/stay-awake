@@ -49,10 +49,10 @@ fn spawn_runtime(
     })
 }
 
-pub(crate) type PostSpawnStep<'a> = Box<dyn FnOnce() -> Result<(), String> + 'a>;
+type PostSpawnStep<'a> = Box<dyn FnOnce() -> Result<(), String> + 'a>;
 
 /// Runs post-spawn setup steps and shuts the owner down before returning the first failure.
-pub(crate) fn run_post_spawn_steps<'a, I, S>(
+fn run_post_spawn_steps<'a, I, S>(
     runtime: &owner::RuntimeHandle,
     steps: I,
     shutdown: S,
@@ -149,7 +149,7 @@ fn wifi_observation(payload: &str) -> Option<owner::WifiObservation> {
 
 /// Forwards the Wi-Fi monitor's state events to the owner. Install it before the monitor
 /// starts so the first event is not lost.
-pub(crate) fn forward_wifi_state_to_owner(app: &tauri::App) {
+fn forward_wifi_state_to_owner(app: &tauri::App) {
     let app_handle = app.handle().clone();
     app.listen("wifi-state-changed", move |event| {
         if let Some(observation) = wifi_observation(event.payload()) {
@@ -164,7 +164,7 @@ pub(crate) fn forward_wifi_state_to_owner(app: &tauri::App) {
 
 /// Starts the Wi-Fi monitor when the configured mode needs it. A failed start is logged, not
 /// fatal; only a poisoned lock fails the setup.
-pub(crate) fn start_wifi_monitor(
+fn start_wifi_monitor(
     config: &Mutex<AppConfig>,
     monitor: &Mutex<wifi::WifiMonitor>,
 ) -> Result<(), String> {
