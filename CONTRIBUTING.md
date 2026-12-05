@@ -41,6 +41,21 @@ Run the release-workflow contract tests from the repository root:
 npm ci && npm test
 ```
 
+## Pull request checks
+
+CI runs on pull requests to `main` and on nothing else. Besides the commands above it:
+
+- runs `cargo test` on macOS and Linux, and Clippy on both: Linux in `Rust: Fmt & Clippy`, macOS in
+  `Build: macos-latest`;
+- runs `cargo check --locked --all-targets` on Windows (the `Rust: Check (windows-latest)` job). It
+  only compiles: Windows is not a supported platform yet;
+- builds the release bundles without signing, notarization or updater artifacts (the `Bundle` jobs):
+  `.app` and `.dmg` on macOS, `.deb` on Linux. To repeat it locally:
+
+  ```sh
+  npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  ```
+
 ## Icons
 
 Settings icons are inline SVGs from [Phosphor Icons](https://github.com/phosphor-icons/core).
