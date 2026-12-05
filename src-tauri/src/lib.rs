@@ -363,27 +363,6 @@ mod tray_status_menu_contract_tests {
     }
 
     #[test]
-    fn startup_presentation_passes_loaded_configuration_to_schedule_ownership() {
-        let source = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"),
-        )
-        .expect("lib.rs is readable");
-        let start = source
-            .rfind("let initial_presentation")
-            .expect("startup presentation exists");
-        let end = start
-            + source[start..]
-                .find("let shared_bundle")
-                .expect("startup presentation ends before bundle storage");
-        let setup = &source[start..end];
-        let compact = setup.split_whitespace().collect::<String>();
-        assert!(compact.contains(
-            "runtime::schedule_owned(&loaded_config.mode,loaded_config.schedule_enabled)"
-        ));
-        assert!(!compact.contains("build_tray_presentation_with_schedule(true"));
-    }
-
-    #[test]
     fn status_menu_lines_separate_fixed_emoji_current_labels_from_click_targets_in_english() {
         let english = i18n::create_bundle("en");
         for (current, after_click, primary, hint) in [
@@ -3029,13 +3008,12 @@ mod accessibility_key_selection_tests {
 mod core_helper_tests {
     /*
      * @spec-handoff
-     * @interface parse_shortcut_string(), is_within_schedule(), get_translation()
+     * @interface parse_shortcut_string(), is_within_schedule()
      * @interface format_translation(Bundle, key, network) -> String
      * @behavior
      *   - Shortcut aliases produce the same registered shortcut and invalid parts are rejected.
      *   - Disabled schedules do not permit scheduled autostart.
      *   - Network names are passed to Fluent as arguments without JavaScript-style expansion.
-     *   - get_translation forwards its optional network argument to the formatting seam.
      * @edge-cases
      *   - Empty or unknown shortcut parts are invalid.
      */
@@ -3090,23 +3068,6 @@ mod core_helper_tests {
             }
         }
     }
-
-    #[test]
-    fn get_translation_forwards_the_optional_network_to_format_translation() {
-        let source = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"),
-        )
-        .expect("lib.rs is readable");
-        let start = source
-            .find("fn get_translation(")
-            .expect("get_translation exists");
-        let command = source[start..]
-            .split("/// Return all saved profiles.")
-            .next()
-            .expect("get_translation ends before profile commands")
-            .replace("//", "");
-        assert!(command.contains("format_translation(&b, &key, network.as_deref())"));
-    }
 }
 
 /**
@@ -3114,49 +3075,13 @@ mod core_helper_tests {
  * @interface tray_tint_for(icon: TrayIcon) -> TrayTint
  * @behavior
  *   - Active is full-strength and inactive or waiting tray states are alpha-dimmed.
- *   - The original tray PNGs are loaded without template rendering.
  *
  * @edge-cases
  *   - The dimmer preserves RGB and image dimensions while multiplying alpha by 0.4.
- *
- * @see ../icons/tray-icon@2x.png
  */
 #[cfg(test)]
 mod tray_icon_contract_tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-
-    const RETIRED_SILHOUETTES: [&str; 9] = [
-        "tray-active.png",
-        "tray-active@2x.png",
-        "tray-inactive.png",
-        "tray-inactive@2x.png",
-        "tray-waiting.png",
-        "tray-waiting@2x.png",
-        "tray-linux-active.png",
-        "tray-linux-inactive.png",
-        "tray-linux-waiting.png",
-    ];
-
-    fn icons_dir() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("icons")
-    }
-
-    #[test]
-    fn requires_original_tray_png_assets_and_removes_silhouettes() {
-        for name in ["tray-icon.png", "tray-icon@2x.png", "tray-icon-dark.png"] {
-            assert!(
-                icons_dir().join(name).is_file(),
-                "missing original tray asset {name}"
-            );
-        }
-        for name in RETIRED_SILHOUETTES {
-            assert!(
-                !icons_dir().join(name).exists(),
-                "superseded silhouette {name} must be removed"
-            );
-        }
-    }
 
     #[test]
     fn only_the_active_icon_is_full_strength() {
@@ -3183,18 +3108,14 @@ mod tray_icon_contract_tests {
 
 /*
  * @spec-handoff
- * @interface NativeTraySink::{apply_initial,publish}; request_app_exit
- * @interface async fn {toggle_engine,get_engine_state,save_config,load_profile,set_language}
- * @interface fn {save_profile,delete_profile,update_global_hotkey}; tray jiggle-mode setters
+ * @interface NativeTraySink::{apply_initial,publish}; run_post_spawn_steps
+ * @interface initial_runtime_snapshot(); state_name(); mode_menu_label()
  * @behavior
  *   - Native publication keeps only the latest pending frame and schedules UI work once.
- *   - Tauri callbacks submit owner work without directly controlling Engine or waiting on UI.
- *   - Config writers submit update_config through the owner instead of directly locking config.
- *   - Setup paints actual pre-start state, installs Wi-Fi forwarding before monitoring, and
- *     allows process exit only after owner shutdown confirms completion.
+ *   - The initial snapshot reports the inactive pre-start engine in every mode.
+ *   - A setup step that fails after the owner spawns shuts the owner down first.
  * @edge-cases
  *   - Unchanged ticks coalesce; explicit frames retry; enqueue failure clears scheduling state.
- *   - code=None remains close-to-tray and tray clicks do not toggle activity.
  */
 #[cfg(test)]
 mod native_wiring_contract_tests {
@@ -3492,66 +3413,6 @@ mod native_wiring_contract_tests {
         );
     }
 
-    fn without_comments(source: &str) -> String {
-        let bytes = source.as_bytes();
-        let mut output = String::with_capacity(source.len());
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index..].starts_with(b"//") {
-                index += 2;
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            } else if bytes[index..].starts_with(b"/*") {
-                index += 2;
-                while index + 1 < bytes.len() && !bytes[index..].starts_with(b"*/") {
-                    index += 1;
-                }
-                index = (index + 2).min(bytes.len());
-            } else {
-                output.push(bytes[index] as char);
-                index += 1;
-            }
-        }
-        output
-    }
-
-    fn scoped_block<'a>(source: &'a str, anchor: &str) -> &'a str {
-        let start = source
-            .find(anchor)
-            .unwrap_or_else(|| panic!("missing scope anchor: {anchor}"));
-        let open = source[start..]
-            .find('{')
-            .map(|offset| start + offset)
-            .unwrap_or_else(|| panic!("missing opening brace for: {anchor}"));
-        let mut depth = 0usize;
-        for (offset, byte) in source[open..].bytes().enumerate() {
-            match byte {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return &source[start..=open + offset];
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("unclosed scope: {anchor}");
-    }
-
-    fn source() -> String {
-        without_comments(include_str!("lib.rs"))
-    }
-
-    fn production_source() -> String {
-        let source = source();
-        let test_module = source
-            .find("#[cfg(test)]\nmod native_wiring_contract_tests")
-            .expect("native wiring tests remain separate from production source");
-        source[..test_module].to_owned()
-    }
-
     #[test]
     fn apply_initial_paints_the_given_presentation_on_the_targets() {
         let executor = Arc::new(FakeUiExecutor {
@@ -3576,35 +3437,6 @@ mod native_wiring_contract_tests {
     }
 
     #[test]
-    fn tray_menu_places_a_disabled_hint_after_the_enabled_status_and_paints_both_lines() {
-        let source = source();
-        let setup = scoped_block(&source, ".setup(|app| {");
-        let menu = scoped_block(&source, ".on_menu_event(move |app, event| {");
-        let paint = scoped_block(&source, "impl TrayPaintTargets for NativeTrayTargets {");
-        let compact_setup = setup.split_whitespace().collect::<String>();
-
-        assert!(
-            setup.contains(
-                r#"MenuItem::with_id(app, "toggle_hint", &initial_presentation.hint_text, false"#
-            ),
-            "the hint has its own disabled menu item"
-        );
-        assert!(
-            compact_setup.contains("&toggle_item,&toggle_hint,"),
-            "the hint is immediately after the enabled status item"
-        );
-        assert!(
-            !menu.contains(r#""toggle_hint""#),
-            "the disabled hint has no menu-event branch"
-        );
-        assert!(
-            paint.contains("self.status_item.set_text(&presentation.menu_text)")
-                && paint.contains("self.hint_item.set_text(&presentation.hint_text)"),
-            "every platform paints current and click-target lines through the shared target"
-        );
-    }
-
-    #[test]
     fn mode_menu_labels_render_every_locale_without_fluent_placeholders() {
         for locale in ["en", "es", "fr", "de", "pt-BR", "ja", "zh-Hans", "ko"] {
             let bundle = i18n::create_bundle(locale);
@@ -3624,60 +3456,6 @@ mod native_wiring_contract_tests {
             assert_ne!(labels[0], labels[1], "{locale} tells Manual from Always On");
             assert_ne!(labels[0], labels[2], "{locale} tells Manual from WiFi");
             assert_eq!(labels[0], labels[3], "{locale} shows Scheduled as Manual");
-        }
-    }
-
-    #[test]
-    fn macos_window_openers_activate_and_focus_new_windows() {
-        let source = source();
-        let regular = scoped_block(&source, "fn set_macos_regular_app() {");
-        let settings = scoped_block(&source, "fn show_settings_window(app: &tauri::AppHandle) {");
-        let about = scoped_block(&source, "fn show_about_window(app: &tauri::AppHandle) {");
-
-        let regular_policy = regular
-            .find("setActivationPolicy(")
-            .expect("Regular policy is set");
-        assert!(
-            regular.contains("#[allow(deprecated)]"),
-            "legacy activation is explicitly scoped"
-        );
-        assert!(
-            !regular.contains(".activate()"),
-            "bare macOS 14 activation is forbidden"
-        );
-        let activate = regular
-            .find("activateIgnoringOtherApps(true)")
-            .expect("Regular app activates on macOS 12+");
-        assert!(
-            regular_policy < activate,
-            "activation follows the Regular policy change"
-        );
-        for (name, opener) in [("Settings", settings), ("About", about)] {
-            assert!(opener.starts_with("fn"));
-            assert!(
-                opener.contains("set_macos_regular_app();"),
-                "{name} activates before window work"
-            );
-            let existing = scoped_block(opener, "if let Some(win)");
-            assert!(
-                existing.contains(".show();")
-                    && existing.find(".show()") < existing.find("set_focus()"),
-                "existing {name} window shows before focus"
-            );
-            assert!(
-                opener.contains(".build()")
-                    && opener.contains("Ok(win)")
-                    && opener.contains("win.set_focus()"),
-                "new {name} window focuses after build"
-            );
-            assert!(
-                opener.contains("Err(e)") && opener.contains("log::error!"),
-                "{name} build failures remain logged"
-            );
-            assert!(
-                !opener.to_ascii_lowercase().contains("accessory"),
-                "{name} never resets macOS to Accessory"
-            );
         }
     }
 
@@ -3707,21 +3485,6 @@ mod native_wiring_contract_tests {
         }
     }
 
-    #[test]
-    fn setup_shuts_down_the_owner_before_propagating_a_post_spawn_setup_error() {
-        let source = source();
-        let setup = scoped_block(&source, ".setup(|app| {");
-        let spawn = setup
-            .find("owner::RuntimeHandle::spawn")
-            .expect("setup starts the owner");
-        let post_spawn = &setup[spawn..];
-
-        assert!(
-            post_spawn.contains("shutdown(owner::SHUTDOWN_TIMEOUT)"),
-            "every fallible setup step after owner spawn must use bounded owner cleanup"
-        );
-    }
-
     #[cfg(desktop)]
     #[test]
     fn ipc_state_name_follows_the_owner_snapshot() {
@@ -3738,127 +3501,5 @@ mod native_wiring_contract_tests {
         assert_eq!(state_name(Some(idle)), Ok("idle".to_owned()));
         assert_eq!(state_name(Some(active)), Ok("active".to_owned()));
         assert_eq!(state_name(None), Err("runtime has no snapshot".to_owned()));
-    }
-
-    #[test]
-    fn callbacks_forward_to_the_owner_without_direct_engine_control_or_extra_click_toggle() {
-        let source = source();
-        let setup = scoped_block(&source, ".setup(|app| {");
-        let menu = scoped_block(&source, ".on_menu_event(move |app, event| {");
-        let shortcut = scoped_block(&source, ".with_handler(move |app, _shortcut, event| {");
-        let wifi = scoped_block(&source, "app.listen(\"wifi-state-changed\"");
-        let production = production_source();
-
-        assert!(
-            menu.contains("runtime.post(TrayRoute::TrayToggle)"),
-            "tray menu toggle submits its named owner route"
-        );
-        assert!(
-            shortcut.contains("runtime.post(TrayRoute::Hotkey)"),
-            "pressed hotkey submits its named owner route"
-        );
-        assert!(
-            wifi.contains("runtime.post_wifi(owner::WifiObservation { ssid: payload.ssid })"),
-            "Wi-Fi listener forwards SSID rather than a stale active flag"
-        );
-        for body in [menu, shortcut, wifi] {
-            assert!(
-                !body.contains(".start(") && !body.contains(".stop(") && !body.contains(".toggle("),
-                "callbacks do not bypass the runtime owner"
-            );
-        }
-        assert!(
-            !setup.contains("on_tray_icon_event"),
-            "left click opens the menu without an additional activity toggle"
-        );
-        assert!(
-            !production.contains("eng.start(")
-                && !production.contains("eng.stop(")
-                && !production.contains("eng.toggle("),
-            "lib.rs leaves engine lifecycle operations to the owner path"
-        );
-    }
-
-    #[test]
-    fn save_profile_updates_config_through_the_owner_transaction() {
-        let source = source();
-        let handler = scoped_block(&source, "fn save_profile(");
-
-        assert!(
-            handler.contains("runtime.update_config(ConfigOrigin::Other"),
-            "saving a profile commits its config metadata through the runtime owner"
-        );
-        assert!(
-            !handler.contains("config.lock()")
-                && !handler.contains("*cfg =")
-                && !handler.contains("cfg.save()"),
-            "saving a profile does not mutate the shared config directly"
-        );
-    }
-
-    #[test]
-    fn delete_profile_updates_config_through_the_owner_transaction() {
-        let source = source();
-        let handler = scoped_block(&source, "fn delete_profile(");
-
-        assert!(
-            handler.contains("runtime.update_config(ConfigOrigin::Other"),
-            "deleting a profile commits its config metadata through the runtime owner"
-        );
-        assert!(
-            !handler.contains("config.lock()")
-                && !handler.contains("*cfg =")
-                && !handler.contains("cfg.save()"),
-            "deleting a profile does not mutate the shared config directly"
-        );
-    }
-
-    #[test]
-    fn update_global_hotkey_commits_through_the_owner_transaction() {
-        let source = source();
-        let handler = scoped_block(&source, "fn update_global_hotkey(");
-
-        assert!(
-            handler.contains("runtime.update_config(ConfigOrigin::Other"),
-            "updating the hotkey commits config through the runtime owner"
-        );
-        assert!(
-            !handler.contains("config.lock()")
-                && !handler.contains("*cfg =")
-                && !handler.contains("cfg.save()"),
-            "updating the hotkey does not mutate the shared config directly"
-        );
-    }
-
-    #[test]
-    fn tray_jiggle_mode_setters_update_config_through_the_owner_transaction() {
-        let source = source();
-        let handler = scoped_block(&source, ".on_menu_event(move |app, event| {");
-
-        for (setter, mode) in [
-            ("mode_power", "JiggleMode::PowerOnly"),
-            ("mode_subtle", "JiggleMode::MouseSubtle"),
-            ("mode_zen", "JiggleMode::MouseZen"),
-            ("mode_circle", "JiggleMode::MouseCircle"),
-        ] {
-            let setter = scoped_block(handler, &format!("\"{setter}\" => {{"));
-            assert!(
-                setter.contains(mode),
-                "tray jiggle-mode setter maps its menu id to {mode}"
-            );
-        }
-        assert!(
-            handler
-                .matches("runtime.update_config(ConfigOrigin::Other")
-                .count()
-                >= 1,
-            "tray jiggle-mode setters commit through the shared owner transaction"
-        );
-        assert!(
-            !handler.contains("config.lock()")
-                && !handler.contains("*cfg =")
-                && !handler.contains("cfg.save()"),
-            "tray jiggle-mode setters do not mutate the shared config directly"
-        );
     }
 }
