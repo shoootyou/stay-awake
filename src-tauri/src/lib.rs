@@ -32,10 +32,7 @@ use tray::native::{
     is_appindicator_panic_message, tray_tint_for, NativeTraySink, NativeTrayTargets, TrayImages,
     TrayTint,
 };
-use tray::presentation::{
-    accessibility_ok_key, accessibility_warn_key, build_tray_presentation_with_schedule,
-    PresentationInput, TrayRoute,
-};
+use tray::presentation::{build_tray_presentation_with_schedule, PresentationInput, TrayRoute};
 use tray::route::{initial_runtime_snapshot, InitialSnapshotInput};
 
 /// Build and run the Tauri application (called from `main.rs`).
@@ -157,111 +154,22 @@ pub fn run() {
 
             #[cfg(desktop)]
             {
-                use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
                 use tauri::tray::TrayIconBuilder;
 
-                // Resolve tray labels from the i18n bundle.
                 let tray_bundle = i18n::create_bundle(&loaded_config.language);
-                let tr = |id: &str| i18n::t(&tray_bundle, id);
-
-                let toggle_item =
-                    MenuItem::with_id(
-                        app,
-                        "toggle_active",
-                        &initial_presentation.menu_text,
-                        true,
-                        None::<&str>,
-                    )?;
-                #[rustfmt::skip]
-                let toggle_hint = MenuItem::with_id(app, "toggle_hint", &initial_presentation.hint_text, false, None::<&str>)?;
-                #[rustfmt::skip]
-                let mode_info = MenuItem::with_id(app, "mode_info", &initial_presentation.mode_text, false, None::<&str>)?;
-
-                let mode_power = MenuItem::with_id(
+                let tray::menu::TrayMenu {
+                    menu,
+                    toggle_item,
+                    toggle_hint,
+                    mode_info,
+                    accessibility_item,
+                    accessibility_ok_text: acc_ok_text,
+                } = tray::menu::build_tray_menu(
                     app,
-                    "mode_power",
-                    tr("tray-mode-power"),
-                    true,
-                    None::<&str>,
+                    &tray_bundle,
+                    &initial_presentation,
+                    has_accessibility,
                 )?;
-                let mode_subtle = MenuItem::with_id(
-                    app,
-                    "mode_subtle",
-                    tr("tray-mode-subtle"),
-                    true,
-                    None::<&str>,
-                )?;
-                let mode_zen =
-                    MenuItem::with_id(app, "mode_zen", tr("tray-mode-zen"), true, None::<&str>)?;
-
-                let mode_circle = MenuItem::with_id(
-                    app,
-                    "mode_circle",
-                    tr("tray-mode-circle"),
-                    true,
-                    None::<&str>,
-                )?;
-
-                let mode_submenu = Submenu::with_id_and_items(
-                    app,
-                    "mode",
-                    tr("tray-mode"),
-                    true,
-                    &[&mode_power, &mode_subtle, &mode_zen, &mode_circle],
-                )?;
-
-                // Accessibility permission indicator.
-                let (acc_text, acc_enabled) = if has_accessibility {
-                    (
-                        format!("\u{1f7e2} {}", tr(accessibility_ok_key())),
-                        false,
-                    )
-                } else {
-                    (
-                        format!("\u{26a0}\u{fe0f} {}", tr(accessibility_warn_key())),
-                        true,
-                    )
-                };
-                let accessibility_item = MenuItem::with_id(
-                    app,
-                    "grant_accessibility",
-                    acc_text,
-                    acc_enabled,
-                    None::<&str>,
-                )?;
-
-                let sep0 = PredefinedMenuItem::separator(app)?;
-                let sep1 = PredefinedMenuItem::separator(app)?;
-                let sep2 = PredefinedMenuItem::separator(app)?;
-                let sep3 = PredefinedMenuItem::separator(app)?;
-                let sep4 = PredefinedMenuItem::separator(app)?;
-                let settings_item =
-                    MenuItem::with_id(app, "settings", tr("tray-settings"), true, None::<&str>)?;
-                let about_item =
-                    MenuItem::with_id(app, "about", tr("tray-about"), true, None::<&str>)?;
-                let quit_item =
-                    MenuItem::with_id(app, "quit", tr("tray-quit"), true, None::<&str>)?;
-
-                let menu = Menu::with_items(
-                    app,
-                    &[
-                        &toggle_item,
-                        &toggle_hint,
-                        &sep0,
-                        &mode_info,
-                        &sep1,
-                        &mode_submenu,
-                        &sep2,
-                        &accessibility_item,
-                        &sep3,
-                        &settings_item,
-                        &about_item,
-                        &sep4,
-                        &quit_item,
-                    ],
-                )?;
-
-                let acc_ok_text = format!("\u{1f7e2} {}", tr(accessibility_ok_key()));
 
                 let perm_for_tray = Arc::clone(&perm_checker);
                 let accessibility_clone = accessibility_item.clone();
