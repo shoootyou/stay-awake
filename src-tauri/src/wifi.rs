@@ -107,14 +107,49 @@ pub fn get_networkmanager_status() -> NetworkManagerStatus {
 
 #[cfg(target_os = "linux")]
 async fn get_networkmanager_status_async() -> NetworkManagerStatus {
-    let Ok(conn) = zbus::Connection::system().await else {
-        return NetworkManagerStatus::Unavailable;
-    };
-    if nm_available_from(nm_bus_name_present(&conn).await) {
-        NetworkManagerStatus::Available
-    } else {
-        NetworkManagerStatus::Unavailable
-    }
+    networkmanager_status_within(BUS_TIMEOUT).await
+}
+
+/// An unresponsive bus counts as no bus: `Unavailable` after `limit`.
+#[cfg(target_os = "linux")]
+async fn networkmanager_status_within(limit: Duration) -> NetworkManagerStatus {
+    bounded(
+        limit,
+        "NetworkManager status check",
+        async {
+            let Ok(conn) = zbus::Connection::system().await else {
+                return NetworkManagerStatus::Unavailable;
+            };
+            if nm_available_from(nm_bus_name_present(&conn).await) {
+                NetworkManagerStatus::Available
+            } else {
+                NetworkManagerStatus::Unavailable
+            }
+        },
+        NetworkManagerStatus::Unavailable,
+    )
+    .await
+}
+
+/// How long one D-Bus exchange (connect, authenticate and its method calls) may take before it
+/// counts as failed, so an unresponsive bus cannot block a command or `stop()` forever.
+#[cfg(target_os = "linux")]
+const BUS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Await `fut` for at most `limit`; on timeout log it and return `on_timeout`.
+#[cfg(target_os = "linux")]
+async fn bounded<T>(
+    limit: Duration,
+    what: &str,
+    fut: impl std::future::Future<Output = T>,
+    on_timeout: T,
+) -> T {
+    tokio::time::timeout(limit, fut).await.unwrap_or_else(|_| {
+        log::warn!(
+            "WifiMonitor: {what} timed out after {limit:?}; treating the bus as unavailable"
+        );
+        on_timeout
+    })
 }
 
 /// Parse the output of `networksetup -getairportnetwork en0`.
@@ -183,16 +218,39 @@ pub fn detect_current_ssid() -> Option<String> {
 
 #[cfg(target_os = "linux")]
 async fn detect_current_ssid_async() -> Option<String> {
-    let conn = zbus::Connection::system().await.ok()?;
-    ssid_from(&conn).await
+    detect_ssid_within(BUS_TIMEOUT).await
+}
+
+#[cfg(target_os = "linux")]
+async fn detect_ssid_within(limit: Duration) -> Option<String> {
+    bounded(
+        limit,
+        "SSID detection",
+        async {
+            let conn = zbus::Connection::system().await.ok()?;
+            ssid_from(&conn).await
+        },
+        None,
+    )
+    .await
 }
 
 /// Read the SSID of the first WiFi device's active access point over `conn`.
 #[cfg(target_os = "linux")]
 async fn ssid_from(conn: &zbus::Connection) -> Option<String> {
+    let wifi_path = find_wifi_device_path(conn).await?;
+    ssid_of_device(conn, &wifi_path).await
+}
+
+/// Read the SSID of `wifi_path`'s active access point. `None` when disconnected, or when the
+/// SSID is empty (a hidden network).
+#[cfg(target_os = "linux")]
+async fn ssid_of_device(
+    conn: &zbus::Connection,
+    wifi_path: &zbus::OwnedObjectPath,
+) -> Option<String> {
     use zbus::{OwnedObjectPath, Proxy};
 
-    let wifi_path = find_wifi_device_path(conn).await?;
     let wireless_proxy = Proxy::new(conn, NM_SERVICE, wifi_path.as_str(), NM_WIRELESS_IFACE)
         .await
         .ok()?;
@@ -207,7 +265,7 @@ async fn ssid_from(conn: &zbus::Connection) -> Option<String> {
         .await
         .ok()?;
     let ssid_bytes: Vec<u8> = ap_proxy.get_property("Ssid").await.ok()?;
-    Some(String::from_utf8_lossy(&ssid_bytes).into_owned())
+    Some(String::from_utf8_lossy(&ssid_bytes).into_owned()).filter(|ssid| !ssid.is_empty())
 }
 
 // ─────────────────────────────── Payload ───────────────────────────────────
@@ -440,10 +498,9 @@ fn is_disconnected_ap_path(path: &str) -> bool {
 
 /// Decide whether a periodic re-check (`Option<String>` freshly read vs. the last-known value)
 /// represents an SSID change that should be emitted. Pure comparison extracted from the
-/// `Timeout` arm of `try_event_driven_loop` so the "did it change" decision is unit-testable
-/// without a live D-Bus connection — mirrors the macOS `try_event_driven_loop`'s inline
-/// `current != last_ssid` check (line ~831), just named and seamed for Linux's periodic
-/// safety-net re-check.
+/// periodic pass of `run_signal_loop` so the "did it change" decision is unit-testable without a
+/// live D-Bus connection — mirrors the macOS `try_event_driven_loop`'s inline
+/// `current != last_ssid` check, just named and seamed for Linux's periodic safety-net re-check.
 #[cfg(all(test, target_os = "linux"))]
 fn ssid_changed(current: &Option<String>, last: &Option<String>) -> bool {
     current != last
@@ -644,11 +701,20 @@ async fn event_loop(
         running,
         Duration::from_secs(1),
         detect_current_ssid_async,
-        // A fresh connection: a method call on `conn` would wait on a signal stream that is not
-        // being polled while the loop awaits it.
-        || async {
-            let fresh = Connection::system().await.ok()?;
-            find_wifi_device_path(&fresh).await
+        // One fresh connection for the path and the SSID: a method call on `conn` would wait
+        // on a signal stream that is not being polled while the loop awaits it.
+        || {
+            bounded(
+                BUS_TIMEOUT,
+                "periodic device check",
+                async {
+                    let fresh = Connection::system().await.ok()?;
+                    let path = find_wifi_device_path(&fresh).await?;
+                    let ssid = ssid_of_device(&fresh, &path).await;
+                    Some((path, ssid))
+                },
+                None,
+            )
         },
         |ssid| emit_observation(config, app_handle, ssid),
     )
@@ -671,74 +737,44 @@ async fn event_loop(
 }
 
 /// The monitor loop over a merged signal stream: an initial probe, one probe per signal, and
-/// every `POLL_INTERVAL_SECS` ticks a safety net that re-resolves the device path (the match
-/// rules are path-scoped, so a path that changed or vanished ends the loop with
-/// [`MonitorExit::PathStale`]) and re-reads the SSID in case a signal was missed.
-/// `signals` must be polled continuously, so `detect` and `resolve` must not make method calls
+/// every `PERIODIC_TICKS` ticks of elapsed time (signals or not) a safety net. `periodic`
+/// re-resolves the device path and reads the SSID in one go; the match rules are path-scoped,
+/// so a path that changed or vanished ends the loop with [`MonitorExit::PathStale`], and an
+/// SSID that differs from the last one is emitted in case a signal was missed.
+/// `signals` must be polled continuously, so `detect` and `periodic` must not make method calls
 /// on the connection it belongs to.
 #[cfg(target_os = "linux")]
-async fn run_signal_loop<S, D, DF, R, RF, E>(
+async fn run_signal_loop<S, D, DF, P, PF, E>(
     mut signals: S,
     wifi_path: &zbus::OwnedObjectPath,
     running: &AtomicBool,
     tick: Duration,
     mut detect: D,
-    mut resolve: R,
+    mut periodic: P,
     mut emit: E,
 ) -> MonitorExit
 where
     S: futures_util::Stream + Unpin,
     D: FnMut() -> DF,
     DF: std::future::Future<Output = Option<String>>,
-    R: FnMut() -> RF,
-    RF: std::future::Future<Output = Option<zbus::OwnedObjectPath>>,
+    P: FnMut() -> PF,
+    PF: std::future::Future<Output = Option<(zbus::OwnedObjectPath, Option<String>)>>,
     E: FnMut(Option<&str>),
 {
     use futures_util::StreamExt;
+    use tokio::time::Instant;
 
-    const POLL_INTERVAL_SECS: u32 = 5;
+    const PERIODIC_TICKS: u32 = 5;
+    let period = tick * PERIODIC_TICKS;
 
     let mut state = EventState { last: None };
     publish_observation(&mut state, detect().await, &mut emit);
 
-    let mut ticks: u32 = 0;
+    let mut next_periodic = Instant::now() + period;
     while running.load(Ordering::Relaxed) {
         match tokio::time::timeout(tick, signals.next()).await {
             Ok(Some(_)) => publish_observation(&mut state, detect().await, &mut emit),
-            Err(_elapsed) => {
-                ticks += 1;
-                if ticks < POLL_INTERVAL_SECS {
-                    continue;
-                }
-                ticks = 0;
-
-                match resolve().await {
-                    Some(current_path) if current_path == *wifi_path => {
-                        let previous = state.last.clone();
-                        let current = detect().await;
-                        periodic_pass(
-                            &mut state,
-                            || current.clone(),
-                            |ssid| {
-                                log::debug!(
-                                    "WiFi periodic check: SSID changed {:?} → {:?}",
-                                    previous,
-                                    ssid
-                                );
-                                emit(ssid);
-                            },
-                        );
-                    }
-                    _ => {
-                        log::warn!(
-                            "WifiMonitor: WiFi device path changed or disappeared \
-                             (NetworkManager restart or device removal) — falling back \
-                             to polling"
-                        );
-                        return MonitorExit::PathStale;
-                    }
-                }
-            }
+            Err(_elapsed) => {}
             Ok(None) => {
                 // Every signal source ended (e.g. the connection dropped): nothing to wait on.
                 return if running.load(Ordering::Relaxed) {
@@ -748,6 +784,35 @@ where
                 };
             }
         }
+
+        if Instant::now() < next_periodic {
+            continue;
+        }
+        match periodic().await {
+            Some((current_path, current)) if current_path == *wifi_path => {
+                let previous = state.last.clone();
+                periodic_pass(
+                    &mut state,
+                    || current.clone(),
+                    |ssid| {
+                        log::debug!(
+                            "WiFi periodic check: SSID changed {:?} → {:?}",
+                            previous,
+                            ssid
+                        );
+                        emit(ssid);
+                    },
+                );
+            }
+            _ => {
+                log::warn!(
+                    "WifiMonitor: WiFi device path changed or disappeared \
+                     (NetworkManager restart or device removal) — falling back to polling"
+                );
+                return MonitorExit::PathStale;
+            }
+        }
+        next_periodic = Instant::now() + period;
     }
     MonitorExit::Stopped
 }
@@ -1202,8 +1267,7 @@ mod tests {
 /// fn ssid_changed(current: &Option<String>, last: &Option<String>) -> bool
 /// ```
 ///
-/// Pure comparison extracted from the `Timeout` arm of `try_event_driven_loop`'s periodic
-/// safety-net re-check (HIGH #1 remediation), mirroring the macOS branch's inline
+/// Pure comparison extracted from the periodic safety-net re-check of `run_signal_loop` (HIGH #1 remediation), mirroring the macOS branch's inline
 /// `current != last_ssid` check. Kept as a named seam so the "did the SSID change" decision is
 /// unit-testable without a live D-Bus connection or a real WiFi adapter.
 ///
@@ -1750,12 +1814,30 @@ mod linux_tests {
 
     const TICK: Duration = Duration::from_millis(10);
 
-    /// Run `run_signal_loop` with synchronous `detect` and `resolve` stand-ins and a 5 s bound.
+    /// What `periodic` reports: the device path and the SSID read over one connection.
+    type Periodic = Option<(zbus::OwnedObjectPath, Option<String>)>;
+
+    fn same_device(ssid: Option<&str>) -> Periodic {
+        Some((path(WIFI.0), ssid.map(str::to_owned)))
+    }
+
+    /// Run `run_signal_loop` with synchronous `detect` and `periodic` stand-ins and a 5 s bound.
     async fn drive<S: futures_util::Stream + Unpin>(
         signals: S,
         running: &AtomicBool,
+        detect: impl FnMut() -> Option<String>,
+        periodic: impl FnMut() -> Periodic,
+        emitted: &mut Vec<Option<String>>,
+    ) -> MonitorExit {
+        drive_at(TICK, signals, running, detect, periodic, emitted).await
+    }
+
+    async fn drive_at<S: futures_util::Stream + Unpin>(
+        tick: Duration,
+        signals: S,
+        running: &AtomicBool,
         mut detect: impl FnMut() -> Option<String>,
-        mut resolve: impl FnMut() -> Option<zbus::OwnedObjectPath>,
+        mut periodic: impl FnMut() -> Periodic,
         emitted: &mut Vec<Option<String>>,
     ) -> MonitorExit {
         tokio::time::timeout(
@@ -1764,9 +1846,9 @@ mod linux_tests {
                 signals,
                 &path(WIFI.0),
                 running,
-                TICK,
+                tick,
                 || std::future::ready(detect()),
-                || std::future::ready(resolve()),
+                || std::future::ready(periodic()),
                 |ssid| emitted.push(ssid.map(str::to_owned)),
             ),
         )
@@ -1787,6 +1869,8 @@ mod linux_tests {
         let mut emitted = Vec::new();
         let detected = std::cell::Cell::new(0);
 
+        // Only `detect` counts: a periodic pass that races the signal on a slow runner reads
+        // an unchanged SSID, emits nothing and leaves the count alone.
         let loop_fut = drive(
             signals,
             &running,
@@ -1794,7 +1878,7 @@ mod linux_tests {
                 detected.set(detected.get() + 1);
                 Some("net".to_string())
             },
-            || Some(path(WIFI.0)),
+            || same_device(Some("net")),
             &mut emitted,
         );
         let signal_fut = async {
@@ -1832,7 +1916,7 @@ mod linux_tests {
                 running.store(false, Ordering::SeqCst);
                 None
             },
-            || Some(path(WIFI.0)),
+            || same_device(None),
             &mut emitted,
         )
         .await;
@@ -1851,7 +1935,7 @@ mod linux_tests {
             futures_util::stream::empty::<()>(),
             &running,
             || Some("net".to_string()),
-            || Some(path(WIFI.0)),
+            || same_device(Some("net")),
             &mut emitted,
         )
         .await;
@@ -1868,7 +1952,7 @@ mod linux_tests {
             futures_util::stream::empty::<()>(),
             &running,
             || Some("net".to_string()),
-            || Some(path(WIFI.0)),
+            || same_device(Some("net")),
             &mut emitted,
         )
         .await;
@@ -1880,7 +1964,7 @@ mod linux_tests {
     async fn signal_loop_reports_a_changed_device_path_after_the_periodic_interval() {
         let running = AtomicBool::new(true);
         let mut emitted = Vec::new();
-        let mut resolved = 0;
+        let mut checked = 0;
         let started = std::time::Instant::now();
 
         let exit = drive(
@@ -1888,8 +1972,8 @@ mod linux_tests {
             &running,
             || Some("net".to_string()),
             || {
-                resolved += 1;
-                Some(path("/org/freedesktop/NetworkManager/Devices/9"))
+                checked += 1;
+                Some((path("/org/freedesktop/NetworkManager/Devices/9"), None))
             },
             &mut emitted,
         )
@@ -1897,7 +1981,7 @@ mod linux_tests {
 
         assert_eq!(exit, MonitorExit::PathStale);
         assert_eq!(
-            resolved, 1,
+            checked, 1,
             "the first periodic pass already finds the path stale"
         );
         assert!(
@@ -1928,25 +2012,25 @@ mod linux_tests {
     async fn signal_loop_periodic_pass_emits_nothing_when_the_ssid_is_unchanged() {
         let running = AtomicBool::new(true);
         let mut emitted = Vec::new();
-        let mut resolved = 0;
+        let mut checked = 0;
 
         let exit = drive(
             futures_util::stream::pending::<()>(),
             &running,
             || Some("net".to_string()),
             || {
-                resolved += 1;
-                if resolved == 2 {
+                checked += 1;
+                if checked == 2 {
                     running.store(false, Ordering::SeqCst);
                 }
-                Some(path(WIFI.0))
+                same_device(Some("net"))
             },
             &mut emitted,
         )
         .await;
 
         assert_eq!(exit, MonitorExit::Stopped);
-        assert_eq!(resolved, 2);
+        assert_eq!(checked, 2);
         assert_eq!(
             emitted,
             vec![Some("net".to_string())],
@@ -1958,19 +2042,15 @@ mod linux_tests {
     async fn signal_loop_periodic_pass_emits_a_changed_ssid() {
         let running = AtomicBool::new(true);
         let mut emitted = Vec::new();
-        let mut detected = 0;
 
         let exit = drive(
             futures_util::stream::pending::<()>(),
             &running,
+            || Some("net1".to_string()),
             || {
-                detected += 1;
-                if detected == 2 {
-                    running.store(false, Ordering::SeqCst);
-                }
-                Some(format!("net{detected}"))
+                running.store(false, Ordering::SeqCst);
+                same_device(Some("net2"))
             },
-            || Some(path(WIFI.0)),
             &mut emitted,
         )
         .await;
@@ -1982,13 +2062,120 @@ mod linux_tests {
         );
     }
 
+    #[tokio::test]
+    async fn signal_loop_periodic_pass_runs_on_time_while_signals_keep_arriving() {
+        // A signal every 2 ms never lets a 10 ms tick time out, so a pass counted in timeouts
+        // would never run.
+        let steady = Box::pin(futures_util::stream::unfold((), |()| async {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            Some(((), ()))
+        }));
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let started = std::time::Instant::now();
+
+        let exit = drive(
+            steady,
+            &running,
+            || Some("net".to_string()),
+            || None,
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::PathStale);
+        assert!(started.elapsed() >= TICK * 5);
+        assert!(
+            emitted.len() > 2,
+            "the signals themselves kept being published"
+        );
+    }
+
+    /// Points `DBUS_SYSTEM_BUS_ADDRESS` at a test address for its lifetime, serialised across
+    /// tests, and restores the variable (and removes the socket) when dropped, panic included.
+    struct SystemBus {
+        _serial: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+        socket: Option<(std::os::unix::net::UnixListener, std::path::PathBuf)>,
+    }
+
+    impl SystemBus {
+        const VAR: &'static str = "DBUS_SYSTEM_BUS_ADDRESS";
+
+        fn lock() -> (
+            std::sync::MutexGuard<'static, ()>,
+            Option<std::ffi::OsString>,
+        ) {
+            static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            (serial, std::env::var_os(Self::VAR))
+        }
+
+        /// No bus listens at the address.
+        fn absent() -> Self {
+            let (_serial, previous) = Self::lock();
+            std::env::set_var(Self::VAR, "unix:path=/nonexistent/stay-awake-test");
+            Self {
+                _serial,
+                previous,
+                socket: None,
+            }
+        }
+
+        /// A socket accepts connections and never answers: an unresponsive dbus-daemon.
+        fn unresponsive() -> Self {
+            let (_serial, previous) = Self::lock();
+            let socket_path = std::env::temp_dir().join(format!(
+                "stay-awake-hung-bus-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let listener = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+            std::env::set_var(Self::VAR, format!("unix:path={}", socket_path.display()));
+            Self {
+                _serial,
+                previous,
+                socket: Some((listener, socket_path)),
+            }
+        }
+    }
+
+    impl Drop for SystemBus {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(Self::VAR, value),
+                None => std::env::remove_var(Self::VAR),
+            }
+            if let Some((_listener, socket_path)) = self.socket.take() {
+                let _ = std::fs::remove_file(socket_path);
+            }
+        }
+    }
+
+    #[test]
+    fn system_bus_guard_restores_the_variable_when_a_test_panics() {
+        let panicked = std::panic::catch_unwind(|| {
+            let _bus = SystemBus::absent();
+            panic!("a test body failing while the guard is alive");
+        });
+
+        assert!(panicked.is_err());
+        // Taking the guard again proves the unwind released the serialising lock, and its
+        // `previous` is what the failed guard left in the variable.
+        let again = SystemBus::absent();
+        assert_ne!(
+            again.previous.as_deref(),
+            std::env::var_os(SystemBus::VAR).as_deref(),
+            "the failed guard must not leave its own address behind"
+        );
+    }
+
     #[test]
     fn sync_adapters_do_not_panic_off_the_runtime_workers_and_find_no_bus() {
-        let previous = std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS");
-        std::env::set_var(
-            "DBUS_SYSTEM_BUS_ADDRESS",
-            "unix:path=/nonexistent/stay-awake-test",
-        );
+        let _bus = SystemBus::absent();
         let adapters = || (detect_current_ssid(), get_networkmanager_status());
 
         let from_blocking_pool = tauri::async_runtime::block_on(async {
@@ -1998,13 +2185,33 @@ mod linux_tests {
         });
         let from_plain_thread = thread::spawn(adapters).join().unwrap();
 
-        match previous {
-            Some(value) => std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", value),
-            None => std::env::remove_var("DBUS_SYSTEM_BUS_ADDRESS"),
-        }
         let expected = (None, NetworkManagerStatus::Unavailable);
         assert_eq!(from_blocking_pool, expected);
         assert_eq!(from_plain_thread, expected);
+    }
+
+    #[test]
+    fn an_unresponsive_bus_counts_as_no_bus_after_the_timeout() {
+        let _bus = SystemBus::unresponsive();
+        let limit = Duration::from_millis(100);
+        let started = std::time::Instant::now();
+
+        let (ssid, status) = tauri::async_runtime::block_on(async {
+            (
+                detect_ssid_within(limit).await,
+                networkmanager_status_within(limit).await,
+            )
+        });
+
+        assert_eq!(ssid, None);
+        assert_eq!(status, NetworkManagerStatus::Unavailable);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssid_from_is_none_for_an_empty_hidden_ssid() {
+        let (_server, client) = mock::pair(&[WIFI], mock::AP_PATH, b"").await;
+        assert_eq!(ssid_from(&client).await, None);
     }
 
     // ── Live-verification test against a real NetworkManager D-Bus ───────────────────────────
