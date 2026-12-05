@@ -2,7 +2,7 @@ use super::event_loop::owner_loop;
 use super::{ConfigOrigin, OwnerCommand, OwnerStart, PendingReply, Shared, WifiObservation};
 use crate::config::AppConfig;
 use crate::i18n::{create_bundle, Bundle};
-use crate::TrayRoute;
+use crate::tray::presentation::TrayRoute;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};

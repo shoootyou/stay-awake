@@ -69,6 +69,9 @@ const trayMenuEmojiEscapes = [
   String.raw`\u{1f7e2}`, String.raw`\u{26aa}`, String.raw`\u{1f4c5}`,
   String.raw`\u{23f8}\u{fe0f}`, String.raw`\u{26a0}\u{fe0f}`,
 ];
+const trayMenuSources = [
+  "src-tauri/src/lib.rs", "src-tauri/src/tray/presentation.rs", "src-tauri/src/tray/route.rs",
+];
 const trayMenuEmojiConstants = new Map([
   ["TRAY_ACTIVE_EMOJI", "🟢"], ["TRAY_INACTIVE_EMOJI", "⚪"],
   ["TRAY_WAITING_EMOJI", "📅"], ["TRAY_PAUSED_EMOJI", "⏸️"],
@@ -95,7 +98,7 @@ test("restores the original dimmable tray assets and removes silhouette assets",
   ]) {
     assert.equal(existsSync(join(iconDirectory, name)), false, `${name} must be removed`);
   }
-  const rust = read("src-tauri/src/lib.rs")
+  const rust = read("src-tauri/src/tray/native.rs")
     .split("\n#[cfg(test)]\nmod tray_icon_contract_tests")[0];
   assert.doesNotMatch(rust, /icon_as_template|set_icon_with_as_template/);
   assert.match(rust, /self\.tray\.set_icon\(Some\(image\)\)/);
@@ -164,11 +167,11 @@ test("removes Phosphor while retaining Geist and local-only frontend resources",
 });
 
 // Mutant: add a non-tray emoji or move an allowed tray glyph into another source file.
-test("allows only fixed tray-menu glyphs in lib.rs and no other product emoji", () => {
+test("allows only fixed tray-menu glyphs in the tray menu sources and no other product emoji", () => {
   for (const path of productFiles) {
     let source = stripComments(readFileSync(path, "utf8"),
       path.endsWith(".html") ? ".html" : ".code");
-    if (relative(root, path) === "src-tauri/src/lib.rs") {
+    if (trayMenuSources.includes(relative(root, path))) {
       for (const glyph of trayMenuEmoji) source = source.replaceAll(glyph, "");
       for (const escapedGlyph of trayMenuEmojiEscapes) {
         source = source.replaceAll(escapedGlyph, "");
@@ -178,9 +181,9 @@ test("allows only fixed tray-menu glyphs in lib.rs and no other product emoji", 
     assert.equal(emojiEscape.test(source), false,
       `${relative(root, path)} contains an escaped product emoji`);
   }
-  const lib = read("src-tauri/src/lib.rs");
+  const presentation = read("src-tauri/src/tray/presentation.rs");
   for (const [name, glyph] of trayMenuEmojiConstants) {
-    assert.match(lib, new RegExp(`const\\s+${name}\\s*:\\s*&str\\s*=\\s*"${glyph}"`));
+    assert.match(presentation, new RegExp(`const\\s+${name}\\s*:\\s*&str\\s*=\\s*"${glyph}"`));
   }
 });
 

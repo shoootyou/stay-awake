@@ -137,7 +137,7 @@ fn deadline_due_is_inclusive_and_persistence_failure_is_returned() {
 
 #[derive(Default)]
 struct RecordingSink {
-    frames: Arc<Mutex<Vec<(TrayRoute, crate::TrayPresentation)>>>,
+    frames: Arc<Mutex<Vec<(TrayRoute, crate::tray::presentation::TrayPresentation)>>>,
     errors: Arc<Mutex<Vec<String>>>,
 }
 
@@ -145,7 +145,7 @@ impl TraySink for RecordingSink {
     fn publish(
         &mut self,
         route: TrayRoute,
-        presentation: &crate::TrayPresentation,
+        presentation: &crate::tray::presentation::TrayPresentation,
     ) -> Result<(), String> {
         self.frames
             .lock()
@@ -193,7 +193,11 @@ struct RouteSink {
 }
 
 impl TraySink for RouteSink {
-    fn publish(&mut self, route: TrayRoute, _: &crate::TrayPresentation) -> Result<(), String> {
+    fn publish(
+        &mut self,
+        route: TrayRoute,
+        _: &crate::tray::presentation::TrayPresentation,
+    ) -> Result<(), String> {
         self.routes
             .send(route)
             .map_err(|_| "test route observer disconnected".to_owned())?;
@@ -280,7 +284,11 @@ fn stop_owner_loop(
 struct FailingSink;
 
 impl TraySink for FailingSink {
-    fn publish(&mut self, _: TrayRoute, _: &crate::TrayPresentation) -> Result<(), String> {
+    fn publish(
+        &mut self,
+        _: TrayRoute,
+        _: &crate::tray::presentation::TrayPresentation,
+    ) -> Result<(), String> {
         Err("tray enqueue failed".to_owned())
     }
 }
@@ -413,7 +421,7 @@ fn configuration_fault_uses_schedule_ownership_for_wifi_and_manual_menu_targets(
         assert!(reply.error.is_none());
         let frames = sink.frames.lock().expect("test sink lock");
         assert_eq!(frames.len(), 1);
-        let lines = crate::status_menu_lines(
+        let lines = crate::tray::presentation::status_menu_lines(
             crate::runtime::TrayStatus::Active,
             expected,
             &create_bundle("en"),

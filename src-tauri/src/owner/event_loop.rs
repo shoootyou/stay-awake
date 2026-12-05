@@ -9,9 +9,9 @@ use crate::runtime::{
     effective_mode, runtime_policy, EngineBackend, Supervisor, SUPERVISOR_PERIOD,
 };
 use crate::schedule::Clock;
-use crate::{
-    handle_runtime_route, refresh_tray_status, PresentationInput, RuntimeRouteInput,
-    TrayRefreshInput, TrayRoute, TraySink,
+use crate::tray::presentation::{PresentationInput, TrayRoute};
+use crate::tray::route::{
+    handle_runtime_route, refresh_tray_status, RuntimeRouteInput, TrayRefreshInput, TraySink,
 };
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
@@ -537,7 +537,7 @@ pub(super) fn observe_configuration_fault(
     let snapshot = supervisor.snapshot().cloned();
     let error = snapshot.as_ref().and_then(|snapshot| {
         let bundle = create_bundle(&config.language);
-        let presentation = crate::build_tray_presentation_with_schedule(
+        let presentation = crate::tray::presentation::build_tray_presentation_with_schedule(
             PresentationInput {
                 snapshot,
                 mode: &config.mode,
