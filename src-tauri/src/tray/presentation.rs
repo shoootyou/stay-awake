@@ -113,6 +113,106 @@ fn build_tray_presentation_with_target(
     }
 }
 
+const TRAY_ACTIVE_EMOJI: &str = "🟢";
+const TRAY_INACTIVE_EMOJI: &str = "⚪";
+const TRAY_WAITING_EMOJI: &str = "📅";
+const TRAY_PAUSED_EMOJI: &str = "⏸️";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StatusMenuLines {
+    pub(crate) primary: String,
+    pub(crate) hint: String,
+}
+
+pub(crate) fn status_menu_lines(
+    current: runtime::TrayStatus,
+    after_click: runtime::TrayStatus,
+    bundle: &i18n::Bundle,
+) -> StatusMenuLines {
+    let emoji = match current {
+        runtime::TrayStatus::Active | runtime::TrayStatus::ActiveOverride => TRAY_ACTIVE_EMOJI,
+        runtime::TrayStatus::Inactive => TRAY_INACTIVE_EMOJI,
+        runtime::TrayStatus::Waiting => TRAY_WAITING_EMOJI,
+        runtime::TrayStatus::Paused => TRAY_PAUSED_EMOJI,
+    };
+    let key = |status| match status {
+        runtime::TrayStatus::Inactive => "tray-inactive",
+        _ => status.menu_key(),
+    };
+    StatusMenuLines {
+        primary: format!("{emoji} {}", i18n::t(bundle, key(current))),
+        hint: format!("→ {}", i18n::t(bundle, key(after_click))),
+    }
+}
+
+pub(crate) fn tray_toggle_presentation(
+    snapshot: &runtime::RuntimeSnapshot,
+    schedule_owned: bool,
+) -> runtime::TrayStatus {
+    if schedule_owned {
+        match (snapshot.engine_active, snapshot.window.in_window()) {
+            (true, true) => runtime::TrayStatus::Paused,
+            (true, false) => runtime::TrayStatus::Waiting,
+            (false, true) => runtime::TrayStatus::Active,
+            (false, false) => runtime::TrayStatus::ActiveOverride,
+        }
+    } else if snapshot.engine_active {
+        runtime::TrayStatus::Inactive
+    } else {
+        runtime::TrayStatus::Active
+    }
+}
+
+/// Pure selection logic: which Fluent key names the tray accessibility-warning item's
+/// text when the checked condition is *not* satisfied?
+///
+/// Linux never had a macOS-style accessibility permission to grant — the real gating
+/// condition there is whether `xdotool` is present on `PATH` (see
+/// `LinuxPermissionChecker::check_accessibility`). Kept as a pure `bool -> &str` function,
+/// separate from any `#[cfg(target_os = ...)]` gate, so the decision is unit-testable on
+/// every build target.
+fn warn_key_for(is_linux: bool) -> &'static str {
+    if is_linux {
+        "tray-xdotool-missing"
+    } else {
+        "tray-grant-accessibility"
+    }
+}
+
+/// Pure selection logic: which Fluent key names the tray accessibility item's text when
+/// the checked condition *is* satisfied? Counterpart to `warn_key_for`.
+fn ok_key_for(is_linux: bool) -> &'static str {
+    if is_linux {
+        "tray-xdotool-ok"
+    } else {
+        "tray-accessibility-ok"
+    }
+}
+
+/// Fluent key for the tray accessibility-warning item on this build target.
+#[cfg(target_os = "linux")]
+pub(crate) fn accessibility_warn_key() -> &'static str {
+    warn_key_for(true)
+}
+
+/// Fluent key for the tray accessibility-warning item on this build target.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn accessibility_warn_key() -> &'static str {
+    warn_key_for(false)
+}
+
+/// Fluent key for the tray accessibility-OK item on this build target.
+#[cfg(target_os = "linux")]
+pub(crate) fn accessibility_ok_key() -> &'static str {
+    ok_key_for(true)
+}
+
+/// Fluent key for the tray accessibility-OK item on this build target.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn accessibility_ok_key() -> &'static str {
+    ok_key_for(false)
+}
+
 /**
  * @spec-handoff
  * @interface status_menu_lines(current: TrayStatus, after_click: TrayStatus, Bundle)
@@ -125,7 +225,7 @@ fn build_tray_presentation_with_target(
  * @edge-cases
  *     - A scheduled Active click targets Paused; an unscheduled one targets Inactive.
  *     - The target is supplied by lifecycle logic rather than guessed from the current label.
- * @see ./runtime.rs
+ * @see ../runtime.rs
  */
 #[cfg(test)]
 mod tray_status_menu_contract_tests {
@@ -432,106 +532,6 @@ mod tray_status_menu_contract_tests {
             );
         }
     }
-}
-
-const TRAY_ACTIVE_EMOJI: &str = "🟢";
-const TRAY_INACTIVE_EMOJI: &str = "⚪";
-const TRAY_WAITING_EMOJI: &str = "📅";
-const TRAY_PAUSED_EMOJI: &str = "⏸️";
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct StatusMenuLines {
-    pub(crate) primary: String,
-    pub(crate) hint: String,
-}
-
-pub(crate) fn status_menu_lines(
-    current: runtime::TrayStatus,
-    after_click: runtime::TrayStatus,
-    bundle: &i18n::Bundle,
-) -> StatusMenuLines {
-    let emoji = match current {
-        runtime::TrayStatus::Active | runtime::TrayStatus::ActiveOverride => TRAY_ACTIVE_EMOJI,
-        runtime::TrayStatus::Inactive => TRAY_INACTIVE_EMOJI,
-        runtime::TrayStatus::Waiting => TRAY_WAITING_EMOJI,
-        runtime::TrayStatus::Paused => TRAY_PAUSED_EMOJI,
-    };
-    let key = |status| match status {
-        runtime::TrayStatus::Inactive => "tray-inactive",
-        _ => status.menu_key(),
-    };
-    StatusMenuLines {
-        primary: format!("{emoji} {}", i18n::t(bundle, key(current))),
-        hint: format!("→ {}", i18n::t(bundle, key(after_click))),
-    }
-}
-
-pub(crate) fn tray_toggle_presentation(
-    snapshot: &runtime::RuntimeSnapshot,
-    schedule_owned: bool,
-) -> runtime::TrayStatus {
-    if schedule_owned {
-        match (snapshot.engine_active, snapshot.window.in_window()) {
-            (true, true) => runtime::TrayStatus::Paused,
-            (true, false) => runtime::TrayStatus::Waiting,
-            (false, true) => runtime::TrayStatus::Active,
-            (false, false) => runtime::TrayStatus::ActiveOverride,
-        }
-    } else if snapshot.engine_active {
-        runtime::TrayStatus::Inactive
-    } else {
-        runtime::TrayStatus::Active
-    }
-}
-
-/// Pure selection logic: which Fluent key names the tray accessibility-warning item's
-/// text when the checked condition is *not* satisfied?
-///
-/// Linux never had a macOS-style accessibility permission to grant — the real gating
-/// condition there is whether `xdotool` is present on `PATH` (see
-/// `LinuxPermissionChecker::check_accessibility`). Kept as a pure `bool -> &str` function,
-/// separate from any `#[cfg(target_os = ...)]` gate, so the decision is unit-testable on
-/// every build target.
-fn warn_key_for(is_linux: bool) -> &'static str {
-    if is_linux {
-        "tray-xdotool-missing"
-    } else {
-        "tray-grant-accessibility"
-    }
-}
-
-/// Pure selection logic: which Fluent key names the tray accessibility item's text when
-/// the checked condition *is* satisfied? Counterpart to `warn_key_for`.
-fn ok_key_for(is_linux: bool) -> &'static str {
-    if is_linux {
-        "tray-xdotool-ok"
-    } else {
-        "tray-accessibility-ok"
-    }
-}
-
-/// Fluent key for the tray accessibility-warning item on this build target.
-#[cfg(target_os = "linux")]
-pub(crate) fn accessibility_warn_key() -> &'static str {
-    warn_key_for(true)
-}
-
-/// Fluent key for the tray accessibility-warning item on this build target.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn accessibility_warn_key() -> &'static str {
-    warn_key_for(false)
-}
-
-/// Fluent key for the tray accessibility-OK item on this build target.
-#[cfg(target_os = "linux")]
-pub(crate) fn accessibility_ok_key() -> &'static str {
-    ok_key_for(true)
-}
-
-/// Fluent key for the tray accessibility-OK item on this build target.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn accessibility_ok_key() -> &'static str {
-    ok_key_for(false)
 }
 
 #[cfg(test)]
