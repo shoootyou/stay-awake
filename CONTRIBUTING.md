@@ -4,7 +4,7 @@ This guide covers local setup, checks, and contribution conventions.
 
 ## Development Prerequisites
 
-- Rust `1.99.1`, pinned in `rust-toolchain.toml`
+- Rust `1.100.1`, pinned in `rust-toolchain.toml`
 - Node.js 26, matching CI
 - Tauri CLI: `cargo install tauri-cli`
 
