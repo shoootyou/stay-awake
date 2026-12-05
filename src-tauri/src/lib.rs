@@ -948,7 +948,8 @@ mod tray_refresh_contract_tests {
      *   - A language change redraws from the replacement bundle without a lifecycle action.
      */
     use super::*;
-    use chrono::{DateTime, FixedOffset, LocalResult, NaiveDateTime, TimeZone, Utc};
+    use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+    use schedule::LocalResult;
 
     #[derive(Default)]
     struct RecordingSink {
@@ -3190,7 +3191,8 @@ mod tray_icon_contract_tests {
 #[cfg(test)]
 mod native_wiring_contract_tests {
     use super::*;
-    use chrono::{FixedOffset, LocalResult, NaiveDateTime, TimeZone, Utc};
+    use chrono::{FixedOffset, NaiveDateTime, TimeZone, Utc};
+    use schedule::LocalResult;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{mpsc, Arc, Mutex};

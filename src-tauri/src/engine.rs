@@ -445,8 +445,8 @@ mod tests {
         fn resolve_local(
             &self,
             local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<chrono::DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        ) -> crate::schedule::LocalResult<chrono::DateTime<Utc>> {
+            crate::schedule::LocalResult::Single(local.and_utc())
         }
     }
 
@@ -471,8 +471,8 @@ mod tests {
         fn resolve_local(
             &self,
             local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<chrono::DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        ) -> crate::schedule::LocalResult<chrono::DateTime<Utc>> {
+            crate::schedule::LocalResult::Single(local.and_utc())
         }
     }
 

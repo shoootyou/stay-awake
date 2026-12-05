@@ -1,8 +1,16 @@
 use crate::config::AppConfig;
 use chrono::{
-    DateTime, Datelike, FixedOffset, Local, LocalResult, NaiveDate, NaiveDateTime, NaiveTime,
-    TimeZone, Utc, Weekday,
+    DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc,
+    Weekday,
 };
+
+/// The instants a local wall-clock time maps to: none in a DST gap, two in a fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalResult<T> {
+    Single(T),
+    Ambiguous(T, T),
+    None,
+}
 
 pub(crate) trait Clock: Send + Sync {
     fn now(&self) -> DateTime<Utc>;
@@ -23,9 +31,13 @@ impl Clock for SystemClock {
     }
 
     fn resolve_local(&self, local: NaiveDateTime) -> LocalResult<DateTime<Utc>> {
-        Local
-            .from_local_datetime(&local)
-            .map(|value| value.with_timezone(&Utc))
+        match Local.from_local_datetime(&local) {
+            chrono::LocalResult::Single(value) => LocalResult::Single(value.with_timezone(&Utc)),
+            chrono::LocalResult::Ambiguous(first, second) => {
+                LocalResult::Ambiguous(first.with_timezone(&Utc), second.with_timezone(&Utc))
+            }
+            chrono::LocalResult::None => LocalResult::None,
+        }
     }
 }
 
@@ -209,7 +221,7 @@ pub(crate) fn evaluate_schedule(input: ScheduleInput<'_>) -> Result<ScheduleEval
 mod tests {
     use super::*;
     use crate::config::AppConfig;
-    use chrono::{Duration, LocalResult};
+    use chrono::Duration;
 
     #[derive(Clone, Copy)]
     struct OffsetRange {

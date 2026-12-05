@@ -613,6 +613,7 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule::LocalResult;
     use chrono::{NaiveDate, TimeZone};
 
     fn at(hour: u32) -> DateTime<Utc> {
@@ -1085,8 +1086,8 @@ mod tests {
             instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset"))
         }
 
-        fn resolve_local(&self, _: chrono::NaiveDateTime) -> chrono::LocalResult<DateTime<Utc>> {
-            chrono::LocalResult::None
+        fn resolve_local(&self, _: chrono::NaiveDateTime) -> LocalResult<DateTime<Utc>> {
+            LocalResult::None
         }
     }
 
@@ -1306,11 +1307,8 @@ mod tests {
             instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset"))
         }
 
-        fn resolve_local(
-            &self,
-            local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: chrono::NaiveDateTime) -> LocalResult<DateTime<Utc>> {
+            LocalResult::Single(local.and_utc())
         }
     }
 

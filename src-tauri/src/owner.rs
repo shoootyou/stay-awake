@@ -1091,7 +1091,8 @@ fn report_automatic_error(
 mod tests {
     use super::*;
     use crate::config::AppMode;
-    use chrono::{DateTime, FixedOffset, LocalResult, NaiveDateTime, TimeZone, Utc};
+    use crate::schedule::LocalResult;
+    use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
