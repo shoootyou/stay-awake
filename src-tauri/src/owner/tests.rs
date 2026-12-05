@@ -2,10 +2,7 @@ use super::event_loop::{
     observe_configuration_fault, owner_loop_with_time_source, owner_loop_with_time_sources,
     route_reply,
 };
-use super::handle::persist_config_with;
-use super::time::{
-    deadline_due, detect_time_change, MonotonicClock, TimeChangeInput, TimeSample, TimeSource,
-};
+use super::time::{MonotonicClock, TimeSample, TimeSource};
 use super::*;
 use crate::config::AppMode;
 use crate::i18n::create_bundle;
@@ -84,7 +81,7 @@ fn as_utc(local: DateTime) -> Timestamp {
         .expect("UTC has no ambiguous local times")
 }
 
-fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+pub(super) fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
     as_utc(date(year, month, day).at(hour, minute, 0, 0))
 }
 
@@ -103,91 +100,6 @@ impl Clock for FixedClock {
     fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
         LocalResult::Single(as_utc(local))
     }
-}
-
-#[test]
-fn detects_a_backward_wall_clock_jump_without_a_long_monotonic_wait() {
-    let monotonic = Instant::now();
-    let previous = TimeSample {
-        wall: utc(2026, 3, 2, 8, 0),
-        monotonic,
-        offset_seconds: 0,
-    };
-    let current = TimeSample {
-        wall: previous.wall - SignedDuration::from_secs(5),
-        monotonic: monotonic + Duration::from_millis(250),
-        offset_seconds: 0,
-    };
-
-    assert!(detect_time_change(TimeChangeInput {
-        previous: &previous,
-        current: &current,
-    }));
-}
-
-#[test]
-fn detects_forward_offset_and_long_wait_discontinuities_but_not_a_short_steady_wait() {
-    let monotonic = Instant::now();
-    let previous = TimeSample {
-        wall: utc(2026, 3, 2, 8, 0),
-        monotonic,
-        offset_seconds: 0,
-    };
-    let sample = |wall, elapsed, offset_seconds| TimeSample {
-        wall,
-        monotonic: monotonic + elapsed,
-        offset_seconds,
-    };
-
-    let forward = sample(
-        previous.wall + SignedDuration::from_secs(5),
-        Duration::from_millis(250),
-        0,
-    );
-    assert!(detect_time_change(TimeChangeInput {
-        previous: &previous,
-        current: &forward,
-    }));
-    let offset = sample(
-        previous.wall + SignedDuration::from_millis(250),
-        Duration::from_millis(250),
-        3600,
-    );
-    assert!(detect_time_change(TimeChangeInput {
-        previous: &previous,
-        current: &offset,
-    }));
-    let long_wait = sample(
-        previous.wall + SignedDuration::from_secs(2),
-        Duration::from_secs(2),
-        0,
-    );
-    assert!(detect_time_change(TimeChangeInput {
-        previous: &previous,
-        current: &long_wait,
-    }));
-    let steady = sample(
-        previous.wall + SignedDuration::from_millis(250),
-        Duration::from_millis(250),
-        0,
-    );
-    assert!(!detect_time_change(TimeChangeInput {
-        previous: &previous,
-        current: &steady,
-    }));
-}
-
-#[test]
-fn deadline_due_is_inclusive_and_persistence_failure_is_returned() {
-    let now = Instant::now();
-    assert!(!deadline_due(now, now + Duration::from_millis(1)));
-    assert!(deadline_due(now, now));
-    assert!(deadline_due(now + Duration::from_millis(1), now));
-
-    assert_eq!(
-        persist_config_with(&AppConfig::default(), |_| Err("save failed".to_owned())),
-        Err("save failed".to_owned())
-    );
 }
 
 #[derive(Default)]

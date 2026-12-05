@@ -65,3 +65,97 @@ pub(crate) fn detect_time_change(input: TimeChangeInput<'_>) -> bool {
 pub(crate) fn deadline_due(now: Instant, next_tick: Instant) -> bool {
     now >= next_tick
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::handle::persist_config_with;
+    use super::super::tests::utc;
+    use super::*;
+    use crate::config::AppConfig;
+    use jiff::SignedDuration;
+
+    #[test]
+    fn detects_a_backward_wall_clock_jump_without_a_long_monotonic_wait() {
+        let monotonic = Instant::now();
+        let previous = TimeSample {
+            wall: utc(2026, 3, 2, 8, 0),
+            monotonic,
+            offset_seconds: 0,
+        };
+        let current = TimeSample {
+            wall: previous.wall - SignedDuration::from_secs(5),
+            monotonic: monotonic + Duration::from_millis(250),
+            offset_seconds: 0,
+        };
+
+        assert!(detect_time_change(TimeChangeInput {
+            previous: &previous,
+            current: &current,
+        }));
+    }
+
+    #[test]
+    fn detects_forward_offset_and_long_wait_discontinuities_but_not_a_short_steady_wait() {
+        let monotonic = Instant::now();
+        let previous = TimeSample {
+            wall: utc(2026, 3, 2, 8, 0),
+            monotonic,
+            offset_seconds: 0,
+        };
+        let sample = |wall, elapsed, offset_seconds| TimeSample {
+            wall,
+            monotonic: monotonic + elapsed,
+            offset_seconds,
+        };
+
+        let forward = sample(
+            previous.wall + SignedDuration::from_secs(5),
+            Duration::from_millis(250),
+            0,
+        );
+        assert!(detect_time_change(TimeChangeInput {
+            previous: &previous,
+            current: &forward,
+        }));
+        let offset = sample(
+            previous.wall + SignedDuration::from_millis(250),
+            Duration::from_millis(250),
+            3600,
+        );
+        assert!(detect_time_change(TimeChangeInput {
+            previous: &previous,
+            current: &offset,
+        }));
+        let long_wait = sample(
+            previous.wall + SignedDuration::from_secs(2),
+            Duration::from_secs(2),
+            0,
+        );
+        assert!(detect_time_change(TimeChangeInput {
+            previous: &previous,
+            current: &long_wait,
+        }));
+        let steady = sample(
+            previous.wall + SignedDuration::from_millis(250),
+            Duration::from_millis(250),
+            0,
+        );
+        assert!(!detect_time_change(TimeChangeInput {
+            previous: &previous,
+            current: &steady,
+        }));
+    }
+
+    #[test]
+    fn deadline_due_is_inclusive_and_persistence_failure_is_returned() {
+        let now = Instant::now();
+        assert!(!deadline_due(now, now + Duration::from_millis(1)));
+        assert!(deadline_due(now, now));
+        assert!(deadline_due(now + Duration::from_millis(1), now));
+
+        assert_eq!(
+            persist_config_with(&AppConfig::default(), |_| Err("save failed".to_owned())),
+            Err("save failed".to_owned())
+        );
+    }
+}
