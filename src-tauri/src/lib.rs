@@ -72,17 +72,8 @@ pub fn run() {
 }
 
 /// Routes Tauri run events to the modules that own them.
-#[allow(unused_variables)]
 fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
-    #[cfg(desktop)]
     exit::on_run_event(app, event);
-    #[cfg(not(desktop))]
-    if let tauri::RunEvent::ExitRequested {
-        api, code: None, ..
-    } = event
-    {
-        api.prevent_exit();
-    }
     #[cfg(target_os = "macos")]
     app_windows::on_run_event(app, event);
 }
