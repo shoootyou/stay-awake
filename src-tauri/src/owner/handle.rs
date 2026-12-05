@@ -1,44 +1,12 @@
 use super::event_loop::owner_loop;
 use super::{ConfigOrigin, OwnerCommand, OwnerStart, PendingReply, Shared, WifiObservation};
 use crate::config::AppConfig;
-use crate::i18n::{create_bundle, Bundle};
+use crate::i18n::create_bundle;
 use crate::tray::presentation::TrayRoute;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-
-/// Configuration transaction pieces can be supplied independently for failure tests.
-pub(crate) struct OwnerShared {
-    pub(crate) config: Arc<Mutex<AppConfig>>,
-    pub(crate) bundle: Arc<Mutex<Bundle>>,
-    pub(crate) mutations: Mutex<()>,
-}
-
-impl OwnerShared {
-    pub(crate) fn new(
-        config: Arc<Mutex<AppConfig>>,
-        bundle: Arc<Mutex<Bundle>>,
-        mutations: Mutex<()>,
-    ) -> Self {
-        Self {
-            config,
-            bundle,
-            mutations,
-        }
-    }
-}
-
-/// A test can drop this receiver after persistence to simulate owner disconnection.
-#[allow(dead_code)]
-pub(crate) struct ConfigTransactionReceiver(pub(super) mpsc::Receiver<OwnerCommand>);
-
-#[allow(dead_code)]
-impl ConfigTransactionReceiver {
-    pub(crate) fn disconnect(self) {
-        drop(self.0);
-    }
-}
 
 #[derive(Clone)]
 pub(crate) struct RuntimeHandle {
@@ -61,12 +29,11 @@ impl RuntimeHandle {
             .map_err(|_| "config lock poisoned".to_owned())?
             .clone();
         let (sender, receiver) = mpsc::channel();
-        let transaction = OwnerShared::new(input.config, input.bundle, Mutex::new(()));
         let shared = Arc::new(Shared {
             sender,
-            config: transaction.config,
-            bundle: transaction.bundle,
-            mutations: transaction.mutations,
+            config: input.config,
+            bundle: input.bundle,
+            mutations: Mutex::new(()),
             owner: Mutex::new(None),
             shutdown: Mutex::new(()),
             closing: AtomicBool::new(false),
@@ -89,32 +56,6 @@ impl RuntimeHandle {
             .map_err(|_| "owner lock poisoned".to_owned())?
             .replace(owner);
         Ok(Self { shared })
-    }
-
-    /// Builds a transaction-only handle without starting an owner thread.
-    #[allow(dead_code)]
-    pub(crate) fn for_config_transaction(
-        transaction: OwnerShared,
-    ) -> (Self, ConfigTransactionReceiver) {
-        let (sender, receiver) = mpsc::channel();
-        let shared = Shared {
-            sender,
-            config: transaction.config,
-            bundle: transaction.bundle,
-            mutations: transaction.mutations,
-            owner: Mutex::new(None),
-            shutdown: Mutex::new(()),
-            closing: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
-            exit_ready: AtomicBool::new(false),
-            exit_coordinator_running: AtomicBool::new(false),
-        };
-        (
-            Self {
-                shared: Arc::new(shared),
-            },
-            ConfigTransactionReceiver(receiver),
-        )
     }
 
     fn send(&self, command: OwnerCommand) -> Result<(), String> {

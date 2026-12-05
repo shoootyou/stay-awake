@@ -2,7 +2,7 @@ use super::event_loop::{
     observe_configuration_fault, owner_loop_with_time_source, owner_loop_with_time_sources,
     route_reply,
 };
-use super::handle::{persist_config_with, OwnerShared};
+use super::handle::persist_config_with;
 use super::time::{
     deadline_due, detect_time_change, MonotonicClock, TimeChangeInput, TimeSample, TimeSource,
 };
@@ -22,6 +22,61 @@ use std::thread;
 use std::time::Instant;
 
 const TEST_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Configuration transaction pieces can be supplied independently for failure tests.
+struct OwnerShared {
+    config: Arc<Mutex<AppConfig>>,
+    bundle: Arc<Mutex<Bundle>>,
+    mutations: Mutex<()>,
+}
+
+impl OwnerShared {
+    fn new(
+        config: Arc<Mutex<AppConfig>>,
+        bundle: Arc<Mutex<Bundle>>,
+        mutations: Mutex<()>,
+    ) -> Self {
+        Self {
+            config,
+            bundle,
+            mutations,
+        }
+    }
+}
+
+/// A test can drop this receiver after persistence to simulate owner disconnection.
+struct ConfigTransactionReceiver(mpsc::Receiver<OwnerCommand>);
+
+impl ConfigTransactionReceiver {
+    fn disconnect(self) {
+        drop(self.0);
+    }
+}
+
+impl RuntimeHandle {
+    /// Builds a transaction-only handle without starting an owner thread.
+    fn for_config_transaction(transaction: OwnerShared) -> (Self, ConfigTransactionReceiver) {
+        let (sender, receiver) = mpsc::channel();
+        let shared = Shared {
+            sender,
+            config: transaction.config,
+            bundle: transaction.bundle,
+            mutations: transaction.mutations,
+            owner: Mutex::new(None),
+            shutdown: Mutex::new(()),
+            closing: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
+            exit_ready: AtomicBool::new(false),
+            exit_coordinator_running: AtomicBool::new(false),
+        };
+        (
+            Self {
+                shared: Arc::new(shared),
+            },
+            ConfigTransactionReceiver(receiver),
+        )
+    }
+}
 
 fn as_utc(local: DateTime) -> Timestamp {
     TimeZone::UTC
