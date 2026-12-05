@@ -907,13 +907,14 @@ fn unrelated_config_change_keeps_the_current_skip_window() {
     );
 
     let unchanged_policy = handle
-        .update_config(
+        .update_config_with(
             ConfigOrigin::Other,
             |config| {
                 config.interval_secs = 60;
                 Ok(())
             },
             |_, _| {},
+            |_| Ok(()),
         )
         .expect("interval save queues its exact config snapshot")
         .wait(TEST_EVENT_TIMEOUT)
