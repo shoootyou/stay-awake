@@ -232,6 +232,7 @@ test("runs Clippy on macOS and compile-checks Windows without tests or bundles",
     build,
     /if: runner\.os == 'macOS'\n {8}working-directory: src-tauri\n {8}run: cargo clippy --locked --all-targets -- -D warnings/,
   );
+  assert.match(build, /^ {10}components: clippy$/m, "build job must install the clippy component");
   assert.deepEqual(runnerLabels(windows), ["windows-latest"]);
   assert.deepEqual(runBodies(windows), ["cargo check --locked --all-targets"]);
   assert.doesNotMatch(windows, /cargo test|tauri build/);
