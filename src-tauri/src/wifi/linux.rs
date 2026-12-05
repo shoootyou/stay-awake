@@ -411,8 +411,9 @@ where
             }
             _ => {
                 log::warn!(
-                    "WifiMonitor: WiFi device path changed or disappeared \
-                     (NetworkManager restart or device removal) — falling back to polling"
+                    "WifiMonitor: WiFi device path changed, disappeared or the bus did not \
+                     answer (NetworkManager restart, device removal or an unresponsive bus) — \
+                     falling back to polling"
                 );
                 return MonitorExit::PathStale;
             }
@@ -485,9 +486,10 @@ where
 /// fn ssid_changed(current: &Option<String>, last: &Option<String>) -> bool
 /// ```
 ///
-/// Pure comparison extracted from the periodic safety-net re-check of `run_signal_loop` (HIGH #1 remediation), mirroring the macOS branch's inline
-/// `current != last_ssid` check. Kept as a named seam so the "did the SSID change" decision is
-/// unit-testable without a live D-Bus connection or a real WiFi adapter.
+/// Pure comparison extracted from the periodic safety-net re-check of `run_signal_loop`
+/// (HIGH #1 remediation), mirroring the macOS branch's inline `current != last_ssid` check.
+/// Kept as a named seam so the "did the SSID change" decision is unit-testable without a live
+/// D-Bus connection or a real WiFi adapter.
 ///
 /// Behavior:
 /// - Both `None` (disconnected, still disconnected) → `false` (no change).
