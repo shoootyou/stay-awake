@@ -28,10 +28,7 @@ use platform::PermissionChecker;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 #[cfg(desktop)]
-use tray::native::{
-    is_appindicator_panic_message, tray_tint_for, NativeTraySink, NativeTrayTargets, TrayImages,
-    TrayTint,
-};
+use tray::native::{tray_tint_for, NativeTraySink, NativeTrayTargets, TrayImages, TrayTint};
 use tray::presentation::{build_tray_presentation_with_schedule, PresentationInput, TrayRoute};
 use tray::route::{initial_runtime_snapshot, InitialSnapshotInput};
 
@@ -144,7 +141,9 @@ pub fn run() {
                     if let Ok(payload) = serde_json::from_str::<WifiStateEvent>(event.payload()) {
                         let _ = payload.active;
                         if let Some(runtime) = app_handle.try_state::<owner::RuntimeHandle>() {
-                            if let Err(error) = runtime.post_wifi(owner::WifiObservation { ssid: payload.ssid }) {
+                            if let Err(error) =
+                                runtime.post_wifi(owner::WifiObservation { ssid: payload.ssid })
+                            {
                                 log::error!("WiFi update could not reach runtime: {error}");
                             }
                         }
@@ -176,30 +175,8 @@ pub fn run() {
 
                 let tray_images = TrayImages::load()?;
 
-                // Under `panic = "abort"` (release profile), a missing
-                // libayatana-appindicator3 causes an unavoidable abort inside
-                // TrayIconBuilder::build(). This does NOT prevent the abort — it only
-                // makes the failure actionable by naming the missing package on stderr
-                // before the process goes down.
                 #[cfg(target_os = "linux")]
-                {
-                    let previous_hook = std::panic::take_hook();
-                    std::panic::set_hook(Box::new(move |info| {
-                        previous_hook(info);
-                        let message = info
-                            .payload()
-                            .downcast_ref::<String>()
-                            .map(String::as_str)
-                            .or_else(|| info.payload().downcast_ref::<&str>().copied());
-                        if let Some(message) = message {
-                            if is_appindicator_panic_message(message) {
-                                eprintln!(
-                                    "the system tray library is missing — install libayatana-appindicator3-1"
-                                );
-                            }
-                        }
-                    }));
-                }
+                tray::install::install_panic_hook();
 
                 let tray = TrayIconBuilder::with_id("main")
                     .icon(match tray_tint_for(initial_presentation.icon) {
@@ -248,73 +225,72 @@ pub fn run() {
                 })?;
                 app.manage(runtime.clone());
                 let post_spawn_steps: Vec<setup::PostSpawnStep<'_>> = vec![Box::new(|| {
-                        use tauri_plugin_global_shortcut::{
-                            Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
-                        };
+                    use tauri_plugin_global_shortcut::{
+                        Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
+                    };
 
-                        let shortcut = shortcut::parse_shortcut_string(&loaded_config.global_hotkey)
-                            .unwrap_or_else(|| {
-                                log::warn!(
-                                    "Could not parse hotkey \"{}\"; using default CmdOrCtrl+Shift+J",
-                                    loaded_config.global_hotkey
-                                );
-                                #[cfg(target_os = "macos")]
-                                let modifier = Modifiers::META;
-                                #[cfg(not(target_os = "macos"))]
-                                let modifier = Modifiers::CONTROL;
-                                Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
-                            });
+                    let shortcut = shortcut::parse_shortcut_string(&loaded_config.global_hotkey)
+                        .unwrap_or_else(|| {
+                            log::warn!(
+                                "Could not parse hotkey \"{}\"; using default CmdOrCtrl+Shift+J",
+                                loaded_config.global_hotkey
+                            );
+                            #[cfg(target_os = "macos")]
+                            let modifier = Modifiers::META;
+                            #[cfg(not(target_os = "macos"))]
+                            let modifier = Modifiers::CONTROL;
+                            Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
+                        });
 
-                        app.handle()
-                            .plugin(
-                                tauri_plugin_global_shortcut::Builder::new()
-                                    .with_handler(move |app, _shortcut, event| {
-                                        if matches!(event.state(), ShortcutState::Pressed) {
-                                            if let Some(runtime) =
-                                                app.try_state::<owner::RuntimeHandle>()
-                                            {
-                                                if let Err(error) = runtime.post(TrayRoute::Hotkey) {
-                                                    log::error!(
-                                                        "Hotkey could not reach runtime: {error}"
-                                                    );
-                                                }
+                    app.handle()
+                        .plugin(
+                            tauri_plugin_global_shortcut::Builder::new()
+                                .with_handler(move |app, _shortcut, event| {
+                                    if matches!(event.state(), ShortcutState::Pressed) {
+                                        if let Some(runtime) =
+                                            app.try_state::<owner::RuntimeHandle>()
+                                        {
+                                            if let Err(error) = runtime.post(TrayRoute::Hotkey) {
+                                                log::error!(
+                                                    "Hotkey could not reach runtime: {error}"
+                                                );
                                             }
                                         }
-                                    })
-                                    .build(),
-                            )
-                            .map_err(|error| {
-                                format!("failed to install global shortcut plugin: {error}")
-                            })?;
-                        app.global_shortcut().register(shortcut).map_err(|error| {
-                            format!("failed to register global shortcut: {error}")
+                                    }
+                                })
+                                .build(),
+                        )
+                        .map_err(|error| {
+                            format!("failed to install global shortcut plugin: {error}")
                         })?;
-                        app.handle()
-                            .plugin(tauri_plugin_autostart::init(
-                                tauri_plugin_autostart::MacosLauncher::AppleScript,
-                                None,
-                            ))
-                            .map_err(|error| format!("failed to install autostart plugin: {error}"))?;
+                    app.global_shortcut()
+                        .register(shortcut)
+                        .map_err(|error| format!("failed to register global shortcut: {error}"))?;
+                    app.handle()
+                        .plugin(tauri_plugin_autostart::init(
+                            tauri_plugin_autostart::MacosLauncher::AppleScript,
+                            None,
+                        ))
+                        .map_err(|error| format!("failed to install autostart plugin: {error}"))?;
 
-                        let wifi_enabled = shared_config
+                    let wifi_enabled = shared_config
+                        .lock()
+                        .map_err(|error| format!("Config lock: {error}"))?
+                        .wifi_enabled();
+                    if wifi_enabled {
+                        let mut monitor = shared_wifi_monitor
                             .lock()
-                            .map_err(|error| format!("Config lock: {error}"))?
-                            .wifi_enabled();
-                        if wifi_enabled {
-                            let mut monitor = shared_wifi_monitor
-                                .lock()
-                                .map_err(|error| format!("Monitor lock: {error}"))?;
-                            if let Err(error) = monitor.start() {
-                                log::warn!("WiFi monitor startup failed: {error}");
-                            }
+                            .map_err(|error| format!("Monitor lock: {error}"))?;
+                        if let Err(error) = monitor.start() {
+                            log::warn!("WiFi monitor startup failed: {error}");
                         }
-                        Ok(())
-                    })];
-                let setup_result = setup::run_post_spawn_steps(
-                    &runtime,
-                    post_spawn_steps,
-                    |runtime| runtime.shutdown(owner::SHUTDOWN_TIMEOUT),
-                );
+                    }
+                    Ok(())
+                })];
+                let setup_result =
+                    setup::run_post_spawn_steps(&runtime, post_spawn_steps, |runtime| {
+                        runtime.shutdown(owner::SHUTDOWN_TIMEOUT)
+                    });
                 if let Err(error) = setup_result {
                     return Err(error.into());
                 }
@@ -339,7 +315,9 @@ pub fn run() {
                                 Some(runtime) if runtime.exit_ready() => {}
                                 Some(_) => {
                                     api.prevent_exit();
-                                    if let Err(error) = exit::request_app_exit(app, code.unwrap_or(0)) {
+                                    if let Err(error) =
+                                        exit::request_app_exit(app, code.unwrap_or(0))
+                                    {
                                         log::error!("Failed to request app exit: {error}");
                                     }
                                 }
