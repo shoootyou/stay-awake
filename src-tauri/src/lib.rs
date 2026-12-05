@@ -303,86 +303,13 @@ pub fn run() {
                     .show_menu_on_left_click(true);
                 let tray = tray
                     .on_menu_event(move |app, event| {
-                        use owner::ConfigOrigin;
-
-                        let jiggle_mode = match event.id().as_ref() {
-                            "mode_power" => {
-                                Some(JiggleMode::PowerOnly)
-                            }
-                            "mode_subtle" => {
-                                Some(JiggleMode::MouseSubtle)
-                            }
-                            "mode_zen" => {
-                                Some(JiggleMode::MouseZen)
-                            }
-                            "mode_circle" => {
-                                Some(JiggleMode::MouseCircle)
-                            }
-                            _ => None,
-                        };
-                        if let Some(jiggle_mode) = jiggle_mode {
-                            if let Some(runtime) = app.try_state::<owner::RuntimeHandle>() {
-                                let runtime = runtime.inner().clone();
-                                std::mem::drop(tauri::async_runtime::spawn_blocking(move || {
-                                    let pending = runtime.update_config(ConfigOrigin::Other,
-                                        |config| {
-                                            config.jiggle_mode = jiggle_mode;
-                                            Ok(())
-                                        }, |_, _| {});
-                                    let result = pending
-                                        .and_then(|pending| pending.wait(owner::REQUEST_TIMEOUT))
-                                        .and_then(|reply| reply.error.map_or(Ok(()), Err));
-                                    if let Err(error) = result {
-                                        log::error!("Jiggle mode update failed: {error}");
-                                    }
-                                }));
-                            }
-                            return;
-                        }
-
-                        match event.id().as_ref() {
-                            "toggle_active" => {
-                                if let Some(runtime) = app.try_state::<owner::RuntimeHandle>() {
-                                    if let Err(error) = runtime.post(TrayRoute::TrayToggle) {
-                                        log::error!(
-                                            "Engine toggle could not reach runtime: {error}"
-                                        );
-                                    }
-                                }
-                            }
-                            "grant_accessibility" => {
-                                // On Linux there is no OS permission dialog to trigger — the
-                                // gating condition is whether `xdotool` is present on `PATH`,
-                                // which the user can only fix from a terminal. Calling
-                                // `request_accessibility()` there is a no-op; clicking this
-                                // item is a genuine re-check instead.
-                                #[cfg(not(target_os = "linux"))]
-                                {
-                                    if let Err(e) = perm_for_tray.request_accessibility() {
-                                        log::error!("Failed to request accessibility: {}", e);
-                                    }
-                                }
-                                // Re-check — on Linux this is the sole action; on
-                                // macOS/Windows it re-checks after the user (potentially)
-                                // grants access via the OS dialog opened above.
-                                if perm_for_tray.check_accessibility() {
-                                    let _ = accessibility_clone.set_text(&acc_ok_text);
-                                    let _ = accessibility_clone.set_enabled(false);
-                                }
-                            }
-                            "settings" => {
-                                app_windows::show_settings_window(app);
-                            }
-                            "about" => {
-                                app_windows::show_about_window(app);
-                            }
-                            "quit" => {
-                                if let Err(error) = exit::request_app_exit(app, 0) {
-                                    log::error!("Failed to request app exit: {error}");
-                                }
-                            }
-                            _ => {}
-                        }
+                        tray::menu::on_menu_event(
+                            app,
+                            &event,
+                            &perm_for_tray,
+                            &accessibility_clone,
+                            &acc_ok_text,
+                        )
                     })
                     .build(app)?;
 
