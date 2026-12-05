@@ -98,6 +98,90 @@ pub(crate) fn list_profiles(
     Ok(cfg.profiles.clone())
 }
 
+/// Run one configuration change through the runtime owner and wait for its outcome.
+/// `edit` and `effects` are the steps that differ per command; `task` names the blocking task
+/// in the error returned when it fails to run.
+#[cfg(desktop)]
+pub(crate) async fn commit_config<F, E>(
+    runtime: &owner::RuntimeHandle,
+    origin: owner::ConfigOrigin,
+    edit: F,
+    effects: E,
+    task: &'static str,
+) -> Result<(), String>
+where
+    F: FnOnce(&mut AppConfig) -> Result<(), String> + Send + 'static,
+    E: FnOnce(&AppConfig, &AppConfig) + Send + 'static,
+{
+    let runtime = runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pending = runtime.update_config(origin, edit, effects)?;
+        pending
+            .wait(owner::REQUEST_TIMEOUT)?
+            .error
+            .map_or(Ok(()), Err)
+    })
+    .await
+    .map_err(|error| format!("{task} task failed: {error}"))?
+}
+
+#[cfg(desktop)]
+fn save_profile_edit(config: &mut AppConfig, name: &str) -> Result<(), String> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.len() > 64 {
+        return Err("Profile name must be 1–64 characters".to_owned());
+    }
+    if config.profiles.len() >= 50 && !config.profiles.iter().any(|p| p.name == name) {
+        return Err("Maximum of 50 profiles reached".to_owned());
+    }
+    let profile = Profile {
+        name: name.clone(),
+        jiggle_mode: config.jiggle_mode.clone(),
+        interval_secs: config.interval_secs,
+        schedule_enabled: config.schedule_enabled,
+        schedule_start_hour: config.schedule_start_hour,
+        schedule_start_minute: config.schedule_start_minute,
+        schedule_end_hour: config.schedule_end_hour,
+        schedule_end_minute: config.schedule_end_minute,
+        schedule_days: config.schedule_days.clone(),
+    };
+    if let Some(existing) = config.profiles.iter_mut().find(|p| p.name == name) {
+        *existing = profile;
+    } else {
+        config.profiles.push(profile);
+    }
+    config.active_profile = name;
+    Ok(())
+}
+
+#[cfg(desktop)]
+fn load_profile_edit(config: &mut AppConfig, name: &str) -> Result<(), String> {
+    let profile = config
+        .profiles
+        .iter()
+        .find(|profile| profile.name == name)
+        .cloned()
+        .ok_or_else(|| format!("Profile '{name}' not found"))?;
+    config.jiggle_mode = profile.jiggle_mode;
+    config.interval_secs = profile.interval_secs;
+    config.schedule_enabled = profile.schedule_enabled;
+    config.schedule_start_hour = profile.schedule_start_hour;
+    config.schedule_start_minute = profile.schedule_start_minute;
+    config.schedule_end_hour = profile.schedule_end_hour;
+    config.schedule_end_minute = profile.schedule_end_minute;
+    config.schedule_days = profile.schedule_days;
+    config.active_profile = name.to_owned();
+    Ok(())
+}
+
+#[cfg(desktop)]
+fn delete_profile_edit(config: &mut AppConfig, name: &str) {
+    config.profiles.retain(|profile| profile.name != name);
+    if config.active_profile == name {
+        config.active_profile = "Default".to_owned();
+    }
+}
+
 /// Save the current settings as a named profile.
 #[cfg(desktop)]
 #[tauri::command]
@@ -105,45 +189,15 @@ pub(crate) async fn save_profile(
     name: String,
     runtime: tauri::State<'_, owner::RuntimeHandle>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-
-        let edit = move |config: &mut AppConfig| {
-            let name = name.trim().to_string();
-            if name.is_empty() || name.len() > 64 {
-                return Err("Profile name must be 1–64 characters".to_owned());
-            }
-            if config.profiles.len() >= 50 && !config.profiles.iter().any(|p| p.name == name) {
-                return Err("Maximum of 50 profiles reached".to_owned());
-            }
-            let profile = Profile {
-                name: name.clone(),
-                jiggle_mode: config.jiggle_mode.clone(),
-                interval_secs: config.interval_secs,
-                schedule_enabled: config.schedule_enabled,
-                schedule_start_hour: config.schedule_start_hour,
-                schedule_start_minute: config.schedule_start_minute,
-                schedule_end_hour: config.schedule_end_hour,
-                schedule_end_minute: config.schedule_end_minute,
-                schedule_days: config.schedule_days.clone(),
-            };
-            if let Some(existing) = config.profiles.iter_mut().find(|p| p.name == name) {
-                *existing = profile;
-            } else {
-                config.profiles.push(profile);
-            }
-            config.active_profile = name;
-            Ok(())
-        };
-        let pending = runtime.update_config(ConfigOrigin::Other, edit, |_, _| {})?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
+    let edit = move |config: &mut AppConfig| save_profile_edit(config, &name);
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Other,
+        edit,
+        |_, _| {},
+        "profile save",
+    )
     .await
-    .map_err(|error| format!("profile save task failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -186,26 +240,22 @@ pub(crate) async fn save_config(
     runtime: tauri::State<'_, owner::RuntimeHandle>,
     monitor: tauri::State<'_, Arc<Mutex<wifi::WifiMonitor>>>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
     let monitor = monitor.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-
-        let edit = move |config: &mut AppConfig| {
-            *config = new_config;
-            Ok(())
-        };
-        let effects = move |previous: &AppConfig, candidate: &AppConfig| {
-            apply_config_effects(&app, &monitor, previous, candidate);
-        };
-        let pending = runtime.update_config(ConfigOrigin::Settings, edit, effects)?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
+    let edit = move |config: &mut AppConfig| {
+        *config = new_config;
+        Ok(())
+    };
+    let effects = move |previous: &AppConfig, candidate: &AppConfig| {
+        apply_config_effects(&app, &monitor, previous, candidate);
+    };
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Settings,
+        edit,
+        effects,
+        "config save",
+    )
     .await
-    .map_err(|error| format!("config save task failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -253,36 +303,15 @@ pub(crate) async fn load_profile(
     name: String,
     runtime: tauri::State<'_, owner::RuntimeHandle>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-
-        let edit = move |config: &mut AppConfig| {
-            let profile = config
-                .profiles
-                .iter()
-                .find(|profile| profile.name == name)
-                .cloned()
-                .ok_or_else(|| format!("Profile '{name}' not found"))?;
-            config.jiggle_mode = profile.jiggle_mode;
-            config.interval_secs = profile.interval_secs;
-            config.schedule_enabled = profile.schedule_enabled;
-            config.schedule_start_hour = profile.schedule_start_hour;
-            config.schedule_start_minute = profile.schedule_start_minute;
-            config.schedule_end_hour = profile.schedule_end_hour;
-            config.schedule_end_minute = profile.schedule_end_minute;
-            config.schedule_days = profile.schedule_days;
-            config.active_profile = name;
-            Ok(())
-        };
-        let pending = runtime.update_config(ConfigOrigin::Profile, edit, |_, _| {})?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
+    let edit = move |config: &mut AppConfig| load_profile_edit(config, &name);
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Profile,
+        edit,
+        |_, _| {},
+        "profile load",
+    )
     .await
-    .map_err(|error| format!("profile load task failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -291,22 +320,18 @@ pub(crate) async fn set_language(
     language: String,
     runtime: tauri::State<'_, owner::RuntimeHandle>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-
-        let edit = move |config: &mut AppConfig| {
-            config.language = language;
-            Ok(())
-        };
-        let pending = runtime.update_config(ConfigOrigin::Language, edit, |_, _| {})?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
+    let edit = move |config: &mut AppConfig| {
+        config.language = language;
+        Ok(())
+    };
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Language,
+        edit,
+        |_, _| {},
+        "language change",
+    )
     .await
-    .map_err(|error| format!("language change task failed: {error}"))?
 }
 
 #[cfg(desktop)]
@@ -327,25 +352,18 @@ pub(crate) async fn delete_profile(
     name: String,
     runtime: tauri::State<'_, owner::RuntimeHandle>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-
-        let edit = move |config: &mut AppConfig| {
-            config.profiles.retain(|profile| profile.name != name);
-            if config.active_profile == name {
-                config.active_profile = "Default".to_owned();
-            }
-            Ok(())
-        };
-        let pending = runtime.update_config(ConfigOrigin::Other, edit, |_, _| {})?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
-    })
+    let edit = move |config: &mut AppConfig| {
+        delete_profile_edit(config, &name);
+        Ok(())
+    };
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Other,
+        edit,
+        |_, _| {},
+        "profile deletion",
+    )
     .await
-    .map_err(|error| format!("profile deletion task failed: {error}"))?
 }
 
 /// Update the global hotkey at runtime: unregister the old shortcut, register
@@ -357,30 +375,31 @@ pub(crate) async fn update_global_hotkey(
     hotkey: String,
     runtime: tauri::State<'_, owner::RuntimeHandle>,
 ) -> Result<(), String> {
-    let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use owner::ConfigOrigin;
-        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-        let new_shortcut = shortcut::parse_shortcut_string(&hotkey)
-            .ok_or_else(|| format!("Invalid shortcut: {hotkey}"))?;
+    let new_shortcut = shortcut::parse_shortcut_string(&hotkey)
+        .ok_or_else(|| format!("Invalid shortcut: {hotkey}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
         let shortcuts = app.global_shortcut();
         let _ = shortcuts.unregister_all();
         shortcuts
             .register(new_shortcut)
-            .map_err(|error| format!("Failed to register shortcut: {error}"))?;
-        let edit = move |config: &mut AppConfig| {
-            config.global_hotkey = hotkey;
-            Ok(())
-        };
-        let pending = runtime.update_config(ConfigOrigin::Other, edit, |_, _| {})?;
-        pending
-            .wait(owner::REQUEST_TIMEOUT)?
-            .error
-            .map_or(Ok(()), Err)
+            .map_err(|error| format!("Failed to register shortcut: {error}"))
     })
     .await
-    .map_err(|error| format!("hotkey update task failed: {error}"))?
+    .map_err(|error| format!("hotkey update task failed: {error}"))??;
+    let edit = move |config: &mut AppConfig| {
+        config.global_hotkey = hotkey;
+        Ok(())
+    };
+    commit_config(
+        &runtime,
+        owner::ConfigOrigin::Other,
+        edit,
+        |_, _| {},
+        "hotkey update",
+    )
+    .await
 }
 
 #[tauri::command]
@@ -453,6 +472,8 @@ mod tests {
      *   - The IPC state name follows the owner snapshot.
      */
     use super::*;
+    #[cfg(desktop)]
+    use crate::config::JiggleMode;
     use crate::test_support::SetupClock;
     use crate::tray::route::{initial_runtime_snapshot, InitialSnapshotInput};
 
@@ -474,6 +495,183 @@ mod tests {
                 assert!(!rendered.contains('\u{2068}') && !rendered.contains('\u{2069}'));
             }
         }
+    }
+
+    #[cfg(desktop)]
+    fn profile_named(name: &str) -> Profile {
+        Profile {
+            name: name.to_owned(),
+            jiggle_mode: JiggleMode::PowerOnly,
+            interval_secs: 11,
+            schedule_enabled: false,
+            schedule_start_hour: 1,
+            schedule_start_minute: 2,
+            schedule_end_hour: 3,
+            schedule_end_minute: 4,
+            schedule_days: vec!["Sat".to_owned()],
+        }
+    }
+
+    #[cfg(desktop)]
+    fn config_with_profiles(count: usize) -> AppConfig {
+        AppConfig {
+            profiles: (0..count)
+                .map(|i| profile_named(&format!("p{i}")))
+                .collect(),
+            ..AppConfig::default()
+        }
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn save_profile_snapshots_the_schedule_fields_and_activates_the_trimmed_name() {
+        let mut config = AppConfig {
+            jiggle_mode: JiggleMode::MouseZen,
+            interval_secs: 90,
+            schedule_enabled: true,
+            schedule_start_hour: 8,
+            schedule_start_minute: 15,
+            schedule_end_hour: 17,
+            schedule_end_minute: 45,
+            schedule_days: vec!["Mon".to_owned(), "Tue".to_owned()],
+            ..AppConfig::default()
+        };
+
+        assert_eq!(save_profile_edit(&mut config, "  Work  "), Ok(()));
+
+        assert_eq!(config.active_profile, "Work");
+        let [profile] = config.profiles.as_slice() else {
+            panic!("expected one profile, got {}", config.profiles.len());
+        };
+        assert_eq!(profile.name, "Work");
+        assert_eq!(profile.jiggle_mode, JiggleMode::MouseZen);
+        assert_eq!(profile.interval_secs, 90);
+        assert!(profile.schedule_enabled);
+        assert_eq!(
+            (profile.schedule_start_hour, profile.schedule_start_minute),
+            (8, 15)
+        );
+        assert_eq!(
+            (profile.schedule_end_hour, profile.schedule_end_minute),
+            (17, 45)
+        );
+        assert_eq!(profile.schedule_days, ["Mon", "Tue"]);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn save_profile_replaces_a_profile_with_the_same_name_in_place() {
+        let mut config = config_with_profiles(3);
+        config.interval_secs = 600;
+
+        assert_eq!(save_profile_edit(&mut config, "p1"), Ok(()));
+
+        let names: Vec<_> = config.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["p0", "p1", "p2"]);
+        assert_eq!(config.profiles[1].interval_secs, 600);
+        assert_eq!(config.profiles[0].interval_secs, 11);
+        assert_eq!(config.active_profile, "p1");
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn save_profile_rejects_names_outside_one_to_sixty_four_bytes() {
+        let message = "Profile name must be 1–64 characters";
+        for name in ["", "   ", &"a".repeat(65)] {
+            let mut config = AppConfig::default();
+            assert_eq!(
+                save_profile_edit(&mut config, name),
+                Err(message.to_owned())
+            );
+            assert!(config.profiles.is_empty());
+            assert_eq!(config.active_profile, "Default");
+        }
+
+        let mut config = AppConfig::default();
+        assert_eq!(save_profile_edit(&mut config, &"a".repeat(64)), Ok(()));
+        assert_eq!(config.profiles[0].name.len(), 64);
+        assert_eq!(save_profile_edit(&mut config, "x"), Ok(()));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn save_profile_caps_new_profiles_at_fifty_but_still_overwrites_existing_ones() {
+        let mut config = config_with_profiles(49);
+        assert_eq!(save_profile_edit(&mut config, "new"), Ok(()));
+        assert_eq!(config.profiles.len(), 50);
+
+        assert_eq!(
+            save_profile_edit(&mut config, "one-too-many"),
+            Err("Maximum of 50 profiles reached".to_owned())
+        );
+        assert_eq!(config.profiles.len(), 50);
+        assert_eq!(config.active_profile, "new");
+
+        assert_eq!(save_profile_edit(&mut config, "p7"), Ok(()));
+        assert_eq!(config.profiles.len(), 50);
+        assert_eq!(config.active_profile, "p7");
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn load_profile_copies_the_schedule_fields_and_activates_the_profile() {
+        let mut config = config_with_profiles(2);
+        config.jiggle_mode = JiggleMode::MouseCircle;
+        config.interval_secs = 999;
+        config.schedule_enabled = true;
+        config.language = "es".to_owned();
+        config.global_hotkey = "Ctrl+Alt+K".to_owned();
+
+        assert_eq!(load_profile_edit(&mut config, "p1"), Ok(()));
+
+        assert_eq!(config.jiggle_mode, JiggleMode::PowerOnly);
+        assert_eq!(config.interval_secs, 11);
+        assert!(!config.schedule_enabled);
+        assert_eq!(
+            (config.schedule_start_hour, config.schedule_start_minute),
+            (1, 2)
+        );
+        assert_eq!(
+            (config.schedule_end_hour, config.schedule_end_minute),
+            (3, 4)
+        );
+        assert_eq!(config.schedule_days, ["Sat"]);
+        assert_eq!(config.active_profile, "p1");
+        assert_eq!(config.language, "es");
+        assert_eq!(config.global_hotkey, "Ctrl+Alt+K");
+        assert_eq!(config.profiles.len(), 2);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn load_profile_of_an_unknown_name_fails_and_leaves_the_config_alone() {
+        let mut config = config_with_profiles(1);
+        config.interval_secs = 999;
+
+        assert_eq!(
+            load_profile_edit(&mut config, "nope"),
+            Err("Profile 'nope' not found".to_owned())
+        );
+        assert_eq!(config.interval_secs, 999);
+        assert_eq!(config.active_profile, "Default");
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn delete_profile_resets_the_active_profile_only_when_it_was_the_deleted_one() {
+        let mut config = config_with_profiles(3);
+        config.active_profile = "p1".to_owned();
+        delete_profile_edit(&mut config, "p0");
+        assert_eq!(config.active_profile, "p1");
+        assert_eq!(config.profiles.len(), 2);
+
+        delete_profile_edit(&mut config, "p1");
+        assert_eq!(config.active_profile, "Default");
+        let names: Vec<_> = config.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["p2"]);
+
+        delete_profile_edit(&mut config, "missing");
+        assert_eq!(config.profiles.len(), 1);
     }
 
     #[cfg(desktop)]
