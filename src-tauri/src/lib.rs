@@ -114,29 +114,7 @@ pub fn run() {
 
             app.manage(Arc::clone(&shared_wifi_monitor));
 
-            // Local mirror of WifiStatePayload used only for deserialization.
-            #[derive(serde::Deserialize)]
-            struct WifiStateEvent {
-                ssid: Option<String>,
-                active: bool,
-            }
-
-            {
-                use tauri::Listener;
-                let app_handle = app.handle().clone();
-                app.listen("wifi-state-changed", move |event| {
-                    if let Ok(payload) = serde_json::from_str::<WifiStateEvent>(event.payload()) {
-                        let _ = payload.active;
-                        if let Some(runtime) = app_handle.try_state::<owner::RuntimeHandle>() {
-                            if let Err(error) =
-                                runtime.post_wifi(owner::WifiObservation { ssid: payload.ssid })
-                            {
-                                log::error!("WiFi update could not reach runtime: {error}");
-                            }
-                        }
-                    }
-                });
-            }
+            startup::forward_wifi_state_to_owner(app);
 
             #[cfg(desktop)]
             {

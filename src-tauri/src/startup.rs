@@ -1,8 +1,37 @@
 use crate::owner;
 use crate::shortcut;
 use crate::tray::presentation::TrayRoute;
-use tauri::Manager;
+use tauri::{Listener, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+
+/// Local mirror of WifiStatePayload used only for deserialization.
+#[derive(serde::Deserialize)]
+struct WifiStateEvent {
+    ssid: Option<String>,
+    active: bool,
+}
+
+/// The SSID carried by a `wifi-state-changed` payload; the owner decides what it means.
+fn wifi_observation(payload: &str) -> Option<owner::WifiObservation> {
+    let payload = serde_json::from_str::<WifiStateEvent>(payload).ok()?;
+    let _ = payload.active;
+    Some(owner::WifiObservation { ssid: payload.ssid })
+}
+
+/// Forwards the Wi-Fi monitor's state events to the owner. Install it before the monitor
+/// starts so the first event is not lost.
+pub(crate) fn forward_wifi_state_to_owner(app: &tauri::App) {
+    let app_handle = app.handle().clone();
+    app.listen("wifi-state-changed", move |event| {
+        if let Some(observation) = wifi_observation(event.payload()) {
+            if let Some(runtime) = app_handle.try_state::<owner::RuntimeHandle>() {
+                if let Err(error) = runtime.post_wifi(observation) {
+                    log::error!("WiFi update could not reach runtime: {error}");
+                }
+            }
+        }
+    });
+}
 
 /// The configured hotkey, or CmdOrCtrl+Shift+J when it does not parse.
 fn shortcut_or_default(hotkey: &str) -> Shortcut {
@@ -52,6 +81,32 @@ mod tests {
             Modifiers::CONTROL
         };
         Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::KeyJ)
+    }
+
+    #[test]
+    fn a_wifi_event_yields_its_ssid_or_none_when_disconnected() {
+        assert_eq!(
+            wifi_observation(r#"{"ssid":"Office","active":true}"#),
+            Some(owner::WifiObservation {
+                ssid: Some("Office".to_owned())
+            })
+        );
+        assert_eq!(
+            wifi_observation(r#"{"ssid":null,"active":false}"#),
+            Some(owner::WifiObservation { ssid: None })
+        );
+    }
+
+    #[test]
+    fn a_malformed_wifi_event_is_ignored() {
+        for payload in [
+            "",
+            "not json",
+            r#"{"ssid":"Office"}"#,
+            r#"{"ssid":3,"active":true}"#,
+        ] {
+            assert_eq!(wifi_observation(payload), None, "{payload:?}");
+        }
     }
 
     #[test]
