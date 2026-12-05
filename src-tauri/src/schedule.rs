@@ -20,20 +20,24 @@ pub(crate) trait Clock: Send + Sync {
 #[derive(Debug, Default)]
 pub(crate) struct SystemClock;
 
+// jiff caches the system time zone for 5 minutes; the owner loop must see a change sooner.
+fn system_time_zone() -> TimeZone {
+    jiff::tz::reset_system_time_zone_cache();
+    TimeZone::system()
+}
+
 impl Clock for SystemClock {
     fn now(&self) -> Timestamp {
         Timestamp::now()
     }
 
     fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
-        // jiff caches the system time zone for 5 minutes; the owner loop must see a change sooner.
-        jiff::tz::reset_system_time_zone_cache();
-        instant.to_zoned_datetime(TimeZone::system())
+        instant.to_zoned_datetime(system_time_zone())
     }
 
     fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
         let at = |offset: Offset| offset.to_timestamp(local).ok();
-        match TimeZone::system().to_ambiguous_timestamp(local).offset() {
+        match system_time_zone().to_ambiguous_timestamp(local).offset() {
             AmbiguousOffset::Unambiguous { offset } => {
                 at(offset).map_or(LocalResult::None, LocalResult::Single)
             }
@@ -726,7 +730,6 @@ mod tests {
         assert_eq!(SystemClock.to_local(at).offset().seconds(), -5 * 3600);
 
         tz.set("CET-1CEST,M3.5.0,M10.5.0/3");
-        SystemClock.to_local(at);
         assert_eq!(
             SystemClock.resolve_local(date(2026, 3, 2).at(9, 0, 0, 0)),
             LocalResult::Single(TestClock::utc(2026, 3, 2, 8, 0))
@@ -741,6 +744,23 @@ mod tests {
                 TestClock::utc(2026, 10, 25, 0, 30),
                 TestClock::utc(2026, 10, 25, 1, 30)
             )
+        );
+    }
+
+    #[test]
+    fn resolve_local_sees_a_time_zone_change_without_a_prior_to_local() {
+        let tz = TzGuard::lock();
+        let noon = date(2026, 3, 2).at(12, 0, 0, 0);
+
+        tz.set("AAA-3");
+        assert_eq!(
+            SystemClock.resolve_local(noon),
+            LocalResult::Single(TestClock::utc(2026, 3, 2, 9, 0))
+        );
+        tz.set("BBB+5");
+        assert_eq!(
+            SystemClock.resolve_local(noon),
+            LocalResult::Single(TestClock::utc(2026, 3, 2, 17, 0))
         );
     }
 }
