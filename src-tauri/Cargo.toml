@@ -50,7 +50,13 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+tokio = { version = "1", default-features = false, features = ["time"] }
+futures-util = { version = "0.3", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
+tokio = { version = "1", default-features = false, features = ["time", "macros", "rt-multi-thread"] }
 
 [profile.release]
 strip = true

@@ -2113,10 +2113,13 @@ fn get_platform_os() -> String {
 }
 
 /// Return the SSID of the currently connected WiFi network, or `None` if
-/// disconnected. Delegates directly to the platform detection function.
+/// disconnected. Delegates to the platform detection function on a blocking thread, since the
+/// Linux one blocks on the D-Bus round trips.
 #[tauri::command]
-fn get_current_wifi() -> Result<Option<String>, String> {
-    Ok(wifi::detect_current_ssid())
+async fn get_current_wifi() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(wifi::detect_current_ssid)
+        .await
+        .map_err(|error| format!("WiFi detection task failed: {error}"))
 }
 
 /// Check Location Services authorization status for WiFi SSID reading.
@@ -2143,8 +2146,10 @@ fn request_location_permission() -> Result<(), String> {
 /// single consistent shape the frontend can branch on without needing its own platform
 /// detection (there is no `tauri-plugin-os` dependency today).
 #[tauri::command]
-fn get_networkmanager_status() -> Result<String, String> {
-    let status = wifi::get_networkmanager_status();
+async fn get_networkmanager_status() -> Result<String, String> {
+    let status = tauri::async_runtime::spawn_blocking(wifi::get_networkmanager_status)
+        .await
+        .map_err(|error| format!("NetworkManager status task failed: {error}"))?;
     match status {
         wifi::NetworkManagerStatus::Available => Ok("available".to_string()),
         wifi::NetworkManagerStatus::Unavailable => Ok("unavailable".to_string()),

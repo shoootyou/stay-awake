@@ -93,20 +93,27 @@ pub enum NetworkManagerStatus {
 /// Linux-meaningful; returns [`NetworkManagerStatus::NotApplicable`] on other platforms so the
 /// frontend has one consistent shape to branch on.
 pub fn get_networkmanager_status() -> NetworkManagerStatus {
+    // Sync adapter over zbus 6's async API. The async event loop calls `*_async` directly: a
+    // nested `block_on` panics inside a runtime.
     #[cfg(target_os = "linux")]
     {
-        let Ok(conn) = zbus::blocking::Connection::system() else {
-            return NetworkManagerStatus::Unavailable;
-        };
-        if nm_available_from(nm_bus_name_present(&conn)) {
-            NetworkManagerStatus::Available
-        } else {
-            NetworkManagerStatus::Unavailable
-        }
+        tauri::async_runtime::block_on(get_networkmanager_status_async())
     }
     #[cfg(not(target_os = "linux"))]
     {
         NetworkManagerStatus::NotApplicable
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn get_networkmanager_status_async() -> NetworkManagerStatus {
+    let Ok(conn) = zbus::Connection::system().await else {
+        return NetworkManagerStatus::Unavailable;
+    };
+    if nm_available_from(nm_bus_name_present(&conn).await) {
+        NetworkManagerStatus::Available
+    } else {
+        NetworkManagerStatus::Unavailable
     }
 }
 
@@ -162,28 +169,45 @@ pub fn detect_current_ssid() -> Option<String> {
         parse_ssid_output(&stdout)
     }
 
+    // Sync adapter, see `get_networkmanager_status`.
     #[cfg(target_os = "linux")]
     {
-        use zbus::blocking::{Connection, Proxy};
-
-        let conn = Connection::system().ok()?;
-        let wifi_path = find_wifi_device_path(&conn)?;
-        let wireless_proxy =
-            Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_WIRELESS_IFACE).ok()?;
-        let active_ap: zbus::zvariant::OwnedObjectPath =
-            wireless_proxy.get_property("ActiveAccessPoint").ok()?;
-        if is_disconnected_ap_path(active_ap.as_str()) {
-            return None;
-        }
-        let ap_proxy = Proxy::new(&conn, NM_SERVICE, active_ap.as_str(), NM_AP_IFACE).ok()?;
-        let ssid_bytes: Vec<u8> = ap_proxy.get_property("Ssid").ok()?;
-        Some(String::from_utf8_lossy(&ssid_bytes).into_owned())
+        tauri::async_runtime::block_on(detect_current_ssid_async())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
+}
+
+#[cfg(target_os = "linux")]
+async fn detect_current_ssid_async() -> Option<String> {
+    let conn = zbus::Connection::system().await.ok()?;
+    ssid_from(&conn).await
+}
+
+/// Read the SSID of the first WiFi device's active access point over `conn`.
+#[cfg(target_os = "linux")]
+async fn ssid_from(conn: &zbus::Connection) -> Option<String> {
+    use zbus::{OwnedObjectPath, Proxy};
+
+    let wifi_path = find_wifi_device_path(conn).await?;
+    let wireless_proxy = Proxy::new(conn, NM_SERVICE, wifi_path.as_str(), NM_WIRELESS_IFACE)
+        .await
+        .ok()?;
+    let active_ap: OwnedObjectPath = wireless_proxy
+        .get_property("ActiveAccessPoint")
+        .await
+        .ok()?;
+    if is_disconnected_ap_path(active_ap.as_str()) {
+        return None;
+    }
+    let ap_proxy = Proxy::new(conn, NM_SERVICE, active_ap.as_str(), NM_AP_IFACE)
+        .await
+        .ok()?;
+    let ssid_bytes: Vec<u8> = ap_proxy.get_property("Ssid").await.ok()?;
+    Some(String::from_utf8_lossy(&ssid_bytes).into_owned())
 }
 
 // ─────────────────────────────── Payload ───────────────────────────────────
@@ -384,11 +408,12 @@ fn try_event_driven_loop(
 
 // ─────────────── Event-driven path (Linux NetworkManager D-Bus) ─────────────
 //
-// Uses `zbus::blocking` against NetworkManager's system-bus D-Bus surface. NM is present on
-// effectively every Ubuntu/Fedora desktop; on systems without it, `try_event_driven_loop`
-// returns `false` (bus name absent) and the caller falls back to polling, which also returns
-// `None` from `detect_current_ssid()` since the Linux block below shares the same NM-absence
-// check. See RFC 048 D1 for the accepted-risk rationale (NetworkManager-only reactive WiFi).
+// Uses async `zbus` on Tauri's Tokio runtime against NetworkManager's system-bus D-Bus surface.
+// NM is present on effectively every Ubuntu/Fedora desktop; on systems without it,
+// `try_event_driven_loop` returns `Poll` (bus name absent) and the caller falls back to polling,
+// which also returns `None` from `detect_current_ssid()` since the Linux block above shares the
+// same NM-absence check. See RFC 048 D1 for the accepted-risk rationale (NetworkManager-only
+// reactive WiFi).
 
 #[cfg(target_os = "linux")]
 const NM_SERVICE: &str = "org.freedesktop.NetworkManager";
@@ -462,6 +487,7 @@ fn nm_available_from(has_bus_name: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
 enum MonitorExit {
     Stopped,
     PathStale,
@@ -477,26 +503,24 @@ fn monitor_exit_uses_polling_fallback(reason: MonitorExit) -> bool {
 /// Returns `false` if the system bus itself is unreachable (treated the same as NM being
 /// absent — either way, the WiFi feature is unavailable).
 #[cfg(target_os = "linux")]
-fn nm_bus_name_present(conn: &zbus::blocking::Connection) -> bool {
-    use zbus::blocking::fdo::DBusProxy;
+async fn nm_bus_name_present(conn: &zbus::Connection) -> bool {
+    use zbus::fdo::DBusProxy;
     use zbus::names::BusName;
 
-    let Ok(dbus_proxy) = DBusProxy::new(conn) else {
+    let Ok(dbus_proxy) = DBusProxy::new(conn).await else {
         return false;
     };
     let Ok(name) = BusName::try_from(NM_SERVICE) else {
         return false;
     };
-    dbus_proxy.name_has_owner(name).unwrap_or(false)
+    dbus_proxy.name_has_owner(name).await.unwrap_or(false)
 }
 
 /// Find the object path of the first NetworkManager device with `DeviceType == 2` (WiFi).
 /// Returns `None` if NetworkManager is unavailable or no WiFi device is present.
 #[cfg(target_os = "linux")]
-fn find_wifi_device_path(
-    conn: &zbus::blocking::Connection,
-) -> Option<zbus::zvariant::OwnedObjectPath> {
-    use zbus::blocking::Proxy;
+async fn find_wifi_device_path(conn: &zbus::Connection) -> Option<zbus::OwnedObjectPath> {
+    use zbus::{OwnedObjectPath, Proxy};
 
     let nm_proxy = Proxy::new(
         conn,
@@ -504,23 +528,22 @@ fn find_wifi_device_path(
         "/org/freedesktop/NetworkManager",
         NM_SERVICE,
     )
+    .await
     .ok()?;
-    let devices: Vec<zbus::zvariant::OwnedObjectPath> = nm_proxy.get_property("AllDevices").ok()?;
+    let devices: Vec<OwnedObjectPath> = nm_proxy.get_property("AllDevices").await.ok()?;
 
     for device_path in devices {
         // A single un-constructible device proxy must not abort discovery of a WiFi device
         // later in the list — `continue` here mirrors the `DeviceType` read failure handling
         // directly below, rather than propagating `None` out of the whole function via `?`.
-        let device_proxy = match Proxy::new(conn, NM_SERVICE, device_path.as_str(), NM_DEVICE_IFACE)
-        {
-            Ok(p) => p,
-            Err(_) => continue,
+        let Ok(device_proxy) =
+            Proxy::new(conn, NM_SERVICE, device_path.as_str(), NM_DEVICE_IFACE).await
+        else {
+            continue;
         };
-        let device_type: u32 = match device_proxy.get_property("DeviceType") {
-            Ok(t) => t,
-            Err(_) => continue,
+        let Ok(device_type) = device_proxy.get_property::<u32>("DeviceType").await else {
+            continue;
         };
-        drop(device_proxy);
         if device_type == NM_DEVICE_TYPE_WIFI {
             return Some(device_path);
         }
@@ -528,188 +551,114 @@ fn find_wifi_device_path(
     None
 }
 
-/// Try to run a `zbus`+NetworkManager event-driven loop on the current thread.
-/// Returns `true` if the loop ran to completion (i.e. `running` went false), or `false` if
-/// setup failed — NM bus name absent, no WiFi device found, or the system bus itself is
-/// unreachable (caller falls back to polling).
+/// Run the `zbus`+NetworkManager event-driven loop on the current thread, on Tauri's Tokio
+/// runtime. Returns [`EventLoopResult::Stopped`] if the loop ran until `running` went false, or
+/// [`EventLoopResult::Poll`] if setup failed (system bus unreachable, NM bus name absent, no WiFi
+/// device found) or the loop lost its signals or its device path (caller falls back to polling).
 #[cfg(target_os = "linux")]
 fn try_event_driven_loop(
     config: &Arc<Mutex<AppConfig>>,
     running: &Arc<AtomicBool>,
     app_handle: &AppHandle,
 ) -> EventLoopResult {
-    use std::sync::mpsc;
-    use zbus::blocking::{Connection, Proxy};
+    tauri::async_runtime::block_on(event_loop(config, running, app_handle))
+}
 
-    let conn = match Connection::system() {
+#[cfg(target_os = "linux")]
+async fn event_loop(
+    config: &Arc<Mutex<AppConfig>>,
+    running: &Arc<AtomicBool>,
+    app_handle: &AppHandle,
+) -> EventLoopResult {
+    use futures_util::stream;
+    use zbus::{Connection, Proxy};
+
+    let poll = || EventLoopResult::Poll {
+        reconcile_first: false,
+    };
+
+    let conn = match Connection::system().await {
         Ok(c) => c,
         Err(e) => {
             log::warn!("WifiMonitor: failed to connect to the D-Bus system bus: {e}");
-            return EventLoopResult::Poll {
-                reconcile_first: false,
-            };
+            return poll();
         }
     };
 
-    if !nm_available_from(nm_bus_name_present(&conn)) {
+    if !nm_available_from(nm_bus_name_present(&conn).await) {
         log::warn!(
             "WifiMonitor: NetworkManager is not available on the D-Bus system bus \
              (org.freedesktop.NetworkManager has no owner) — WiFi mode requires \
              NetworkManager on Linux; falling back to polling (which will also report no SSID)"
         );
-        return EventLoopResult::Poll {
-            reconcile_first: false,
-        };
+        return poll();
     }
 
-    let Some(wifi_path) = find_wifi_device_path(&conn) else {
+    let Some(wifi_path) = find_wifi_device_path(&conn).await else {
         log::warn!(
             "WifiMonitor: no WiFi device found via NetworkManager — falling back to polling"
         );
-        return EventLoopResult::Poll {
-            reconcile_first: false,
-        };
+        return poll();
     };
 
-    let device_proxy = match Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_DEVICE_IFACE) {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("WifiMonitor: failed to create Device proxy: {e}");
-            return EventLoopResult::Poll {
-                reconcile_first: false,
-            };
-        }
-    };
-    let state_sig_iter = match device_proxy.receive_signal("StateChanged") {
-        Ok(it) => it,
+    let device_proxy =
+        match Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_DEVICE_IFACE).await {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("WifiMonitor: failed to create Device proxy: {e}");
+                return poll();
+            }
+        };
+    let state_signals = match device_proxy.receive_signal("StateChanged").await {
+        Ok(s) => s,
         Err(e) => {
             log::warn!("WifiMonitor: failed to subscribe to Device.StateChanged: {e}");
-            return EventLoopResult::Poll {
-                reconcile_first: false,
-            };
+            return poll();
         }
     };
 
-    let props_proxy = match Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_PROPERTIES_IFACE) {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("WifiMonitor: failed to create Properties proxy: {e}");
-            return EventLoopResult::Poll {
-                reconcile_first: false,
-            };
-        }
-    };
-    let props_sig_iter = match props_proxy
+    let props_proxy =
+        match Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_PROPERTIES_IFACE).await {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("WifiMonitor: failed to create Properties proxy: {e}");
+                return poll();
+            }
+        };
+    let props_signals = match props_proxy
         .receive_signal_with_args("PropertiesChanged", &[(0, NM_WIRELESS_IFACE)])
+        .await
     {
-        Ok(it) => it,
+        Ok(s) => s,
         Err(e) => {
             log::warn!("WifiMonitor: failed to subscribe to Wireless PropertiesChanged: {e}");
-            return EventLoopResult::Poll {
-                reconcile_first: false,
-            };
+            return poll();
         }
     };
 
     log::info!("WifiMonitor: zbus/NetworkManager event loop active");
 
-    // Bridge the two blocking signal iterators onto a single channel so the main loop below can
-    // wait on either with a timeout, mirroring the macOS CFRunLoopRunInMode(1.0) cadence.
-    // Both `JoinHandle`s are kept (rather than discarded) so the cleanup block below this loop
-    // can join them — see the comment there for why that join is load-bearing.
-    let (tx, rx) = mpsc::channel::<()>();
-    let tx_state = tx.clone();
-    let state_thread = thread::spawn(move || {
-        for _sig in state_sig_iter {
-            if tx_state.send(()).is_err() {
-                break;
-            }
-        }
-    });
-    let props_thread = thread::spawn(move || {
-        for _sig in props_sig_iter {
-            if tx.send(()).is_err() {
-                break;
-            }
-        }
-    });
+    let exit_reason = run_signal_loop(
+        stream::select(state_signals, props_signals),
+        &wifi_path,
+        running,
+        Duration::from_secs(1),
+        detect_current_ssid_async,
+        // A fresh connection: a method call on `conn` would wait on a signal stream that is not
+        // being polled while the loop awaits it.
+        || async {
+            let fresh = Connection::system().await.ok()?;
+            find_wifi_device_path(&fresh).await
+        },
+        |ssid| emit_observation(config, app_handle, ssid),
+    )
+    .await;
 
-    // Initial probe so the frontend gets state immediately on startup.
-    let mut state = EventState { last: None };
-    publish_observation(&mut state, detect_current_ssid(), |ssid| {
-        emit_observation(config, app_handle, ssid);
-    });
-
-    // Periodic safety net, mirroring the macOS branch's `POLL_INTERVAL_SECS` pattern (see
-    // ~line 830 below): every `POLL_INTERVAL_SECS` timeout slices we (a) re-poll the SSID
-    // directly in case a D-Bus signal was missed, and (b) re-resolve the WiFi device path,
-    // because both match rules registered above are path-scoped (`MatchRule::path(...)`) and do
-    // not survive NetworkManager regenerating the device's object path on restart, or the path
-    // disappearing outright on device removal. If the path changed or vanished, the cached match
-    // rules are now watching a path nothing will ever signal on again — tear down and fall back
-    // to polling rather than staying permanently deaf.
-    const POLL_INTERVAL_SECS: u32 = 5;
-    let mut ticks: u32 = 0;
-    let mut exit_reason = MonitorExit::Stopped;
-
-    while running.load(Ordering::Relaxed) {
-        match rx.recv_timeout(Duration::from_secs(1)) {
-            Ok(()) => publish_observation(&mut state, detect_current_ssid(), |ssid| {
-                emit_observation(config, app_handle, ssid);
-            }),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                ticks += 1;
-                if ticks >= POLL_INTERVAL_SECS {
-                    ticks = 0;
-
-                    match find_wifi_device_path(&conn) {
-                        Some(current_path) if current_path == wifi_path => {
-                            let previous = state.last.clone();
-                            periodic_pass(&mut state, detect_current_ssid, |ssid| {
-                                log::debug!(
-                                    "WiFi periodic check: SSID changed {:?} → {:?}",
-                                    previous,
-                                    ssid
-                                );
-                                emit_observation(config, app_handle, ssid);
-                            });
-                        }
-                        _ => {
-                            log::warn!(
-                                "WifiMonitor: WiFi device path changed or disappeared \
-                                 (NetworkManager restart or device removal) — falling back \
-                                 to polling"
-                            );
-                            exit_reason = MonitorExit::PathStale;
-                            break;
-                        }
-                    }
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                // Both signal-forwarding threads exited (e.g. connection dropped) —
-                // nothing more to wait on.
-                if running.load(Ordering::Relaxed) {
-                    exit_reason = MonitorExit::Disconnected;
-                }
-                break;
-            }
-        }
-    }
-
-    // Close the connection so both blocked `SignalIterator::next()` calls unblock: closing the
-    // shared socket makes the socket-reader task broadcast a terminal error to every match-rule
-    // stream and then clear its senders, which ends each `for` loop above and lets
-    // `SignalIterator`'s `Drop` run its `AsyncDrop` (deregistering the match rule) before this
-    // function returns. Without this, `stop()`/`restart()` leaves both signal-forwarding threads
-    // blocked forever, each still holding a live match rule — the leak this fix closes.
-    if let Err(e) = conn.close() {
+    // The signal streams were moved into the loop and dropped with it, which deregisters their
+    // match rules; closing the connection ends the socket reader task.
+    drop((device_proxy, props_proxy));
+    if let Err(e) = conn.close().await {
         log::debug!("WifiMonitor: error closing D-Bus connection during shutdown: {e}");
-    }
-    for handle in [state_thread, props_thread] {
-        if handle.join().is_err() {
-            log::debug!("WifiMonitor: a signal-forwarding thread panicked during shutdown");
-        }
     }
 
     if monitor_exit_uses_polling_fallback(exit_reason) {
@@ -719,6 +668,88 @@ fn try_event_driven_loop(
     } else {
         EventLoopResult::Stopped
     }
+}
+
+/// The monitor loop over a merged signal stream: an initial probe, one probe per signal, and
+/// every `POLL_INTERVAL_SECS` ticks a safety net that re-resolves the device path (the match
+/// rules are path-scoped, so a path that changed or vanished ends the loop with
+/// [`MonitorExit::PathStale`]) and re-reads the SSID in case a signal was missed.
+/// `signals` must be polled continuously, so `detect` and `resolve` must not make method calls
+/// on the connection it belongs to.
+#[cfg(target_os = "linux")]
+async fn run_signal_loop<S, D, DF, R, RF, E>(
+    mut signals: S,
+    wifi_path: &zbus::OwnedObjectPath,
+    running: &AtomicBool,
+    tick: Duration,
+    mut detect: D,
+    mut resolve: R,
+    mut emit: E,
+) -> MonitorExit
+where
+    S: futures_util::Stream + Unpin,
+    D: FnMut() -> DF,
+    DF: std::future::Future<Output = Option<String>>,
+    R: FnMut() -> RF,
+    RF: std::future::Future<Output = Option<zbus::OwnedObjectPath>>,
+    E: FnMut(Option<&str>),
+{
+    use futures_util::StreamExt;
+
+    const POLL_INTERVAL_SECS: u32 = 5;
+
+    let mut state = EventState { last: None };
+    publish_observation(&mut state, detect().await, &mut emit);
+
+    let mut ticks: u32 = 0;
+    while running.load(Ordering::Relaxed) {
+        match tokio::time::timeout(tick, signals.next()).await {
+            Ok(Some(_)) => publish_observation(&mut state, detect().await, &mut emit),
+            Err(_elapsed) => {
+                ticks += 1;
+                if ticks < POLL_INTERVAL_SECS {
+                    continue;
+                }
+                ticks = 0;
+
+                match resolve().await {
+                    Some(current_path) if current_path == *wifi_path => {
+                        let previous = state.last.clone();
+                        let current = detect().await;
+                        periodic_pass(
+                            &mut state,
+                            || current.clone(),
+                            |ssid| {
+                                log::debug!(
+                                    "WiFi periodic check: SSID changed {:?} → {:?}",
+                                    previous,
+                                    ssid
+                                );
+                                emit(ssid);
+                            },
+                        );
+                    }
+                    _ => {
+                        log::warn!(
+                            "WifiMonitor: WiFi device path changed or disappeared \
+                             (NetworkManager restart or device removal) — falling back \
+                             to polling"
+                        );
+                        return MonitorExit::PathStale;
+                    }
+                }
+            }
+            Ok(None) => {
+                // Every signal source ended (e.g. the connection dropped): nothing to wait on.
+                return if running.load(Ordering::Relaxed) {
+                    MonitorExit::Disconnected
+                } else {
+                    MonitorExit::Stopped
+                };
+            }
+        }
+    }
+    MonitorExit::Stopped
 }
 
 // ─────────────── Event-driven path (macOS SCDynamicStore) ───────────────────
@@ -1555,91 +1586,454 @@ mod linux_tests {
         assert_eq!(state.last.as_deref(), Some("OfficeWiFi"));
     }
 
-    // ── Live-verification tests against a real NetworkManager D-Bus (HIGH #1/#2) ───────────
+    // ── Mock NetworkManager on a peer-to-peer D-Bus connection ─────────────────────────────
     //
-    // These require a running `NetworkManager` on the system D-Bus with at least one WiFi
-    // device present (`DeviceType == 2`). They are `#[ignore]`d by default so a plain `cargo
-    // test` never depends on host D-Bus/NM state, and are run explicitly with
-    // `cargo test -- --ignored` on a host known to have NetworkManager (verified present in
-    // this remediation session — see the plan's audit report for the live evidence captured).
+    // A `UnixStream` pair carries a real D-Bus conversation between two in-process
+    // connections, so the zbus code runs without a system bus or a NetworkManager.
 
-    /// HIGH #1 evidence: `find_wifi_device_path` resolves to a real, currently-present WiFi
-    /// device path on a live system, and calling it twice in a row is stable (same device,
-    /// same path) absent an actual NM restart/device removal — i.e. the staleness branch in
-    /// `try_event_driven_loop`'s periodic re-check is not a false positive on a healthy system.
+    mod mock {
+        use std::os::unix::net::UnixStream;
+        use zbus::connection::Builder;
+        use zbus::object_server::SignalEmitter;
+        use zbus::{interface, Connection, Guid, OwnedObjectPath};
+
+        pub const AP_PATH: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
+
+        pub fn path(p: &str) -> OwnedObjectPath {
+            OwnedObjectPath::try_from(p).unwrap()
+        }
+
+        pub struct Manager(pub Vec<&'static str>);
+
+        #[interface(name = "org.freedesktop.NetworkManager")]
+        impl Manager {
+            #[zbus(property)]
+            fn all_devices(&self) -> Vec<OwnedObjectPath> {
+                self.0.iter().map(|p| path(p)).collect()
+            }
+        }
+
+        pub struct Device(pub u32);
+
+        #[interface(name = "org.freedesktop.NetworkManager.Device")]
+        impl Device {
+            #[zbus(property)]
+            fn device_type(&self) -> u32 {
+                self.0
+            }
+
+            #[zbus(signal)]
+            pub async fn state_changed(
+                emitter: &SignalEmitter<'_>,
+                new_state: u32,
+                old_state: u32,
+                reason: u32,
+            ) -> zbus::Result<()>;
+        }
+
+        pub struct Wireless(pub &'static str);
+
+        #[interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
+        impl Wireless {
+            #[zbus(property)]
+            fn active_access_point(&self) -> OwnedObjectPath {
+                path(self.0)
+            }
+        }
+
+        pub struct AccessPoint(pub Vec<u8>);
+
+        #[interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
+        impl AccessPoint {
+            #[zbus(property)]
+            fn ssid(&self) -> Vec<u8> {
+                self.0.clone()
+            }
+        }
+
+        /// Serve `devices` (path, `DeviceType`) with the first device's wireless object pointing
+        /// at `active_ap`, which carries `ssid`. Returns (server, client).
+        pub async fn pair(
+            devices: &[(&'static str, u32)],
+            active_ap: &'static str,
+            ssid: &[u8],
+        ) -> (Connection, Connection) {
+            let (a, b) = UnixStream::pair().unwrap();
+            let mut server = Builder::unix_stream(a)
+                .server(Guid::generate())
+                .p2p()
+                .serve_at(
+                    "/org/freedesktop/NetworkManager",
+                    Manager(devices.iter().map(|d| d.0).collect()),
+                )
+                .serve_at(AP_PATH, AccessPoint(ssid.to_vec()));
+            for (device_path, kind) in devices {
+                server = server
+                    .serve_at(*device_path, Device(*kind))
+                    .serve_at(*device_path, Wireless(active_ap));
+            }
+            let client = Builder::unix_stream(b).p2p();
+            let (server, client) = futures_util::future::try_join(server.build(), client.build())
+                .await
+                .unwrap();
+            (server, client)
+        }
+    }
+
+    use mock::path;
+
+    const ETH: (&str, u32) = ("/org/freedesktop/NetworkManager/Devices/1", 1);
+    const WIFI: (&str, u32) = ("/org/freedesktop/NetworkManager/Devices/2", 2);
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_wifi_device_path_picks_the_wifi_device() {
+        let (_server, client) = mock::pair(&[ETH, WIFI], "/", b"").await;
+        assert_eq!(find_wifi_device_path(&client).await, Some(path(WIFI.0)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_wifi_device_path_is_none_without_a_wifi_device() {
+        let (_server, client) = mock::pair(&[ETH], "/", b"").await;
+        assert_eq!(find_wifi_device_path(&client).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssid_from_reads_the_active_access_point() {
+        let (_server, client) = mock::pair(&[ETH, WIFI], mock::AP_PATH, b"OfficeWiFi").await;
+        assert_eq!(ssid_from(&client).await.as_deref(), Some("OfficeWiFi"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssid_from_is_none_when_no_access_point_is_active() {
+        let (_server, client) = mock::pair(&[ETH, WIFI], "/", b"OfficeWiFi").await;
+        assert_eq!(ssid_from(&client).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssid_from_decodes_non_utf8_lossily() {
+        let (_server, client) = mock::pair(&[WIFI], mock::AP_PATH, &[b'A', 0xFF, b'C']).await;
+        assert_eq!(ssid_from(&client).await.as_deref(), Some("A\u{FFFD}C"));
+    }
+
+    /// Subscribe the two signals `event_loop` merges, on a mock client connection.
+    async fn merged_signals(
+        client: &zbus::Connection,
+    ) -> impl futures_util::Stream<Item = zbus::Message> + Unpin {
+        let device = zbus::Proxy::new(client, NM_SERVICE, WIFI.0, NM_DEVICE_IFACE)
+            .await
+            .unwrap();
+        let props = zbus::Proxy::new(client, NM_SERVICE, WIFI.0, NM_PROPERTIES_IFACE)
+            .await
+            .unwrap();
+        futures_util::stream::select(
+            device.receive_signal("StateChanged").await.unwrap(),
+            props
+                .receive_signal_with_args("PropertiesChanged", &[(0, NM_WIRELESS_IFACE)])
+                .await
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_the_connection_ends_the_merged_signal_stream() {
+        use futures_util::StreamExt;
+
+        let (_server, client) = mock::pair(&[WIFI], "/", b"").await;
+        let mut signals = merged_signals(&client).await;
+
+        client.close().await.unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), signals.next())
+            .await
+            .expect("closing the connection must end the stream");
+        assert!(next.is_none());
+    }
+
+    const TICK: Duration = Duration::from_millis(10);
+
+    /// Run `run_signal_loop` with synchronous `detect` and `resolve` stand-ins and a 5 s bound.
+    async fn drive<S: futures_util::Stream + Unpin>(
+        signals: S,
+        running: &AtomicBool,
+        mut detect: impl FnMut() -> Option<String>,
+        mut resolve: impl FnMut() -> Option<zbus::OwnedObjectPath>,
+        emitted: &mut Vec<Option<String>>,
+    ) -> MonitorExit {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_signal_loop(
+                signals,
+                &path(WIFI.0),
+                running,
+                TICK,
+                || std::future::ready(detect()),
+                || std::future::ready(resolve()),
+                |ssid| emitted.push(ssid.map(str::to_owned)),
+            ),
+        )
+        .await
+        .expect("the loop must exit on its own")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn signal_loop_detects_and_emits_on_a_real_signal() {
+        let (server, client) = mock::pair(&[WIFI], "/", b"").await;
+        let signals = merged_signals(&client).await;
+        let iface = server
+            .object_server()
+            .interface::<_, mock::Device>(WIFI.0)
+            .await
+            .unwrap();
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let detected = std::cell::Cell::new(0);
+
+        let loop_fut = drive(
+            signals,
+            &running,
+            || {
+                detected.set(detected.get() + 1);
+                Some("net".to_string())
+            },
+            || Some(path(WIFI.0)),
+            &mut emitted,
+        );
+        let signal_fut = async {
+            mock::Device::state_changed(iface.signal_emitter(), 100, 90, 0)
+                .await
+                .unwrap();
+        };
+        // The loop only exits through `running`, flipped once the signal has been probed.
+        let stop_fut = async {
+            while detected.get() < 2 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            running.store(false, Ordering::SeqCst);
+        };
+        let (exit, _, _) = tokio::join!(loop_fut, signal_fut, stop_fut);
+
+        assert_eq!(exit, MonitorExit::Stopped);
+        assert_eq!(
+            emitted,
+            vec![Some("net".to_string()); 2],
+            "one initial probe, one probe for the signal"
+        );
+    }
+
+    #[tokio::test]
+    async fn signal_loop_stops_within_a_tick_of_running_going_false() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let started = std::time::Instant::now();
+
+        let exit = drive(
+            futures_util::stream::pending::<()>(),
+            &running,
+            || {
+                running.store(false, Ordering::SeqCst);
+                None
+            },
+            || Some(path(WIFI.0)),
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(emitted, vec![None], "the initial probe still publishes");
+    }
+
+    #[tokio::test]
+    async fn signal_loop_reports_disconnected_when_the_signals_end_while_running() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+
+        let exit = drive(
+            futures_util::stream::empty::<()>(),
+            &running,
+            || Some("net".to_string()),
+            || Some(path(WIFI.0)),
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::Disconnected);
+    }
+
+    #[tokio::test]
+    async fn signal_loop_reports_stopped_when_the_signals_end_after_stop() {
+        let running = AtomicBool::new(false);
+        let mut emitted = Vec::new();
+
+        let exit = drive(
+            futures_util::stream::empty::<()>(),
+            &running,
+            || Some("net".to_string()),
+            || Some(path(WIFI.0)),
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::Stopped);
+    }
+
+    #[tokio::test]
+    async fn signal_loop_reports_a_changed_device_path_after_the_periodic_interval() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let mut resolved = 0;
+        let started = std::time::Instant::now();
+
+        let exit = drive(
+            futures_util::stream::pending::<()>(),
+            &running,
+            || Some("net".to_string()),
+            || {
+                resolved += 1;
+                Some(path("/org/freedesktop/NetworkManager/Devices/9"))
+            },
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::PathStale);
+        assert_eq!(
+            resolved, 1,
+            "the first periodic pass already finds the path stale"
+        );
+        assert!(
+            started.elapsed() >= TICK * 5,
+            "the path is only checked every fifth tick"
+        );
+        assert_eq!(emitted, vec![Some("net".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn signal_loop_reports_a_vanished_device_path() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+
+        let exit = drive(
+            futures_util::stream::pending::<()>(),
+            &running,
+            || None,
+            || None,
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::PathStale);
+    }
+
+    #[tokio::test]
+    async fn signal_loop_periodic_pass_emits_nothing_when_the_ssid_is_unchanged() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let mut resolved = 0;
+
+        let exit = drive(
+            futures_util::stream::pending::<()>(),
+            &running,
+            || Some("net".to_string()),
+            || {
+                resolved += 1;
+                if resolved == 2 {
+                    running.store(false, Ordering::SeqCst);
+                }
+                Some(path(WIFI.0))
+            },
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::Stopped);
+        assert_eq!(resolved, 2);
+        assert_eq!(
+            emitted,
+            vec![Some("net".to_string())],
+            "only the initial probe"
+        );
+    }
+
+    #[tokio::test]
+    async fn signal_loop_periodic_pass_emits_a_changed_ssid() {
+        let running = AtomicBool::new(true);
+        let mut emitted = Vec::new();
+        let mut detected = 0;
+
+        let exit = drive(
+            futures_util::stream::pending::<()>(),
+            &running,
+            || {
+                detected += 1;
+                if detected == 2 {
+                    running.store(false, Ordering::SeqCst);
+                }
+                Some(format!("net{detected}"))
+            },
+            || Some(path(WIFI.0)),
+            &mut emitted,
+        )
+        .await;
+
+        assert_eq!(exit, MonitorExit::Stopped);
+        assert_eq!(
+            emitted,
+            vec![Some("net1".to_string()), Some("net2".to_string())]
+        );
+    }
+
     #[test]
+    fn sync_adapters_do_not_panic_off_the_runtime_workers_and_find_no_bus() {
+        let previous = std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS");
+        std::env::set_var(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "unix:path=/nonexistent/stay-awake-test",
+        );
+        let adapters = || (detect_current_ssid(), get_networkmanager_status());
+
+        let from_blocking_pool = tauri::async_runtime::block_on(async {
+            tauri::async_runtime::spawn_blocking(adapters)
+                .await
+                .unwrap()
+        });
+        let from_plain_thread = thread::spawn(adapters).join().unwrap();
+
+        match previous {
+            Some(value) => std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", value),
+            None => std::env::remove_var("DBUS_SYSTEM_BUS_ADDRESS"),
+        }
+        let expected = (None, NetworkManagerStatus::Unavailable);
+        assert_eq!(from_blocking_pool, expected);
+        assert_eq!(from_plain_thread, expected);
+    }
+
+    // ── Live-verification test against a real NetworkManager D-Bus ───────────────────────────
+    //
+    // It requires a running `NetworkManager` on the system D-Bus with at least one WiFi device
+    // (`DeviceType == 2`). It is `#[ignore]`d so a plain `cargo test` never depends on host
+    // D-Bus/NM state; run it with `cargo test -- --ignored` on a host with NetworkManager.
+
+    /// `find_wifi_device_path` resolves to a real, currently-present WiFi device path on a live
+    /// system, and calling it twice in a row is stable (same device, same path) absent an
+    /// actual NM restart/device removal — i.e. the staleness branch in `run_signal_loop`'s
+    /// periodic re-check is not a false positive on a healthy system.
+    #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires a live NetworkManager D-Bus + WiFi device"]
-    fn find_wifi_device_path_is_stable_on_a_healthy_live_system() {
-        let conn = zbus::blocking::Connection::system()
+    async fn find_wifi_device_path_is_stable_on_a_healthy_live_system() {
+        let conn = zbus::Connection::system()
+            .await
             .expect("system bus should be reachable in this environment");
-        let first = find_wifi_device_path(&conn);
+        let first = find_wifi_device_path(&conn).await;
         assert!(
             first.is_some(),
-            "expected a live WiFi device on this host — see plan's Chi context: verified via \
-             `busctl --system get-property .../Devices/2 ... DeviceType` == 2"
+            "expected a live WiFi device on this host — verify with \
+             `busctl --system get-property .../Devices/N ... DeviceType` == 2"
         );
-        let second = find_wifi_device_path(&conn);
+        let second = find_wifi_device_path(&conn).await;
         assert_eq!(
             first, second,
             "device path should be stable across two immediate re-resolutions absent a real \
              NM restart or device removal"
         );
-    }
-
-    /// HIGH #2 evidence: closing the blocking `Connection` unblocks a thread parked in
-    /// `SignalIterator::next()` — the exact mechanism `try_event_driven_loop`'s shutdown path
-    /// now relies on to join both signal-forwarding threads during `stop()`/`restart()` instead
-    /// of leaking them. Traced via zbus 5.19.0 source: `Connection::close()` shuts down the
-    /// socket, the socket-reader task then broadcasts a terminal `Err` to every registered
-    /// match-rule sender and clears its sender map, which ends the `SignalStream`/`MessageStream`
-    /// and returns `None` from the next `SignalIterator::next()` poll.
-    #[test]
-    #[ignore = "requires a live NetworkManager D-Bus + WiFi device"]
-    fn closing_connection_unblocks_a_parked_signal_iterator_thread() {
-        use std::sync::mpsc;
-
-        let conn = zbus::blocking::Connection::system()
-            .expect("system bus should be reachable in this environment");
-        let wifi_path =
-            find_wifi_device_path(&conn).expect("expected a live WiFi device on this host");
-        let device_proxy =
-            zbus::blocking::Proxy::new(&conn, NM_SERVICE, wifi_path.as_str(), NM_DEVICE_IFACE)
-                .expect("Device proxy should construct against a live NM device");
-        let sig_iter = device_proxy
-            .receive_signal("StateChanged")
-            .expect("subscribing to StateChanged should succeed against a live NM device");
-
-        // Rendezvous (zero-capacity) channel: `about_to_park_tx.send(())` blocks the forwarder
-        // thread until the main thread's `about_to_park_rx.recv()` has taken the value, giving a
-        // real happens-before edge instead of a hardcoded `sleep()` guess. The forwarder sends
-        // this *immediately before* calling `SignalIterator::next()` for the first time, so by
-        // the time `recv()` on the main thread returns, the forwarder has already committed to
-        // making that call — it is at most a thread-scheduling quantum away from being parked
-        // inside it, not "probably parked by now" after an arbitrary duration.
-        let (about_to_park_tx, about_to_park_rx) = mpsc::sync_channel::<()>(0);
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let handle = thread::spawn(move || {
-            let _ = about_to_park_tx.send(());
-            // Blocks in `SignalIterator::next()` until the connection closes underneath it —
-            // exactly the leak scenario HIGH #2 describes, absent the `conn.close()` call below.
-            for _sig in sig_iter {}
-            let _ = done_tx.send(());
-        });
-
-        about_to_park_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("forwarder thread should signal readiness well before a 5s safety timeout");
-
-        conn.close()
-            .expect("closing a live system-bus connection should succeed");
-
-        // If `Connection::close()` didn't unblock the parked iterator, this would hang until
-        // the test harness times out — a real (not simulated) proof of the shutdown mechanism.
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("closing the connection should unblock the parked SignalIterator thread");
-        handle
-            .join()
-            .expect("signal-forwarding thread should exit cleanly after the connection closes");
     }
 }
