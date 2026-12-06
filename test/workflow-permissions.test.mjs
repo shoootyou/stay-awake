@@ -9,6 +9,8 @@
  *   - Confines signing secrets to release and gives each job only its documented environment.
  *   - Confines the GitHub App secrets to one token step in each of the two jobs that write to a
  *     repository, scoped to one repository and the permissions the job needs.
+ *   - Requires the cask to be written through the contents API with the tap token, without a
+ *     checkout of the tap, and with no git credential or git commit commands in that job.
  *   - Rejects any workflow that names the retired tap token.
  *   - Runs Release Please only for pushes to main and forwards its release tag to callers.
  * @edge-cases
@@ -272,29 +274,44 @@ test("keeps the GitHub App secrets in one scoped token step per writing job", ()
   assert.deepEqual(stepsWithAppSecrets.sort(), [...expectedTokenSteps.keys()].sort());
 });
 
-test("hands each App token to the step that writes with it", () => {
-  const workflows = readWorkflows();
-  const releaseStep = workflows.get("release-please.yml").jobs["release-please"].steps
-    .find((step) => step.uses?.startsWith("googleapis/release-please-action@"));
-  const tokenId = (key) => {
-    const [workflowName, jobName] = key.split(":");
-    return workflows.get(workflowName).jobs[jobName].steps
-      .find((step) => step.uses?.startsWith("actions/create-github-app-token@")).id;
-  };
+test("hands the release-please App token to release-please", () => {
+  const steps = readWorkflows().get("release-please.yml").jobs["release-please"].steps;
+  const tokenStep = steps.find((step) => step.uses?.startsWith("actions/create-github-app-token@"));
+  const releaseStep = steps.find((step) => step.uses?.startsWith("googleapis/release-please-action@"));
 
   assert.equal(
     releaseStep.with.token,
-    `\${{ steps.${tokenId("release-please.yml:release-please")}.outputs.token }}`,
+    `\${{ steps.${tokenStep.id}.outputs.token }}`,
     "release-please token",
   );
-  const checkout = workflows.get("distribute.yml").jobs["update-homebrew"].steps
-    .find((step) => step.uses?.startsWith("actions/checkout@"));
-  assert.equal(checkout.with.repository, "shoootyou/homebrew-tap", "tap checkout repository");
-  assert.equal(
-    checkout.with.token,
-    `\${{ steps.${tokenId("distribute.yml:update-homebrew")}.outputs.token }}`,
-    "tap checkout token",
+});
+
+test("writes the cask through the contents API with the tap token and no checkout", () => {
+  const job = readWorkflows().get("distribute.yml").jobs["update-homebrew"];
+  const tokenStep = job.steps.find((step) => step.uses?.startsWith("actions/create-github-app-token@"));
+  const tokenOutput = `\${{ steps.${tokenStep.id}.outputs.token }}`;
+  const writes = job.steps.filter((step) => /gh api\b[^]*--method PUT/.test(step.run ?? ""));
+
+  assert.deepEqual(
+    job.steps.filter((step) => step.uses?.startsWith("actions/checkout@")),
+    [],
+    "the tap must not be checked out",
   );
+  assert.equal(writes.length, 1, "one step writes the cask");
+  const [write] = writes;
+  assert.equal(write.env.GH_TOKEN, tokenOutput, "the write step uses the tap token");
+  assert.match(write.run, /repos\/shoootyou\/homebrew-tap\/contents\/Casks\/stay-awake\.rb/);
+  assert.match(write.run, /-f branch=main/);
+  assert.match(write.run, /\$\{sha:\+-f sha="\$sha"\}/, "an update sends the sha it replaces");
+  assert.match(write.run, /\|\| sha=\n/, "a failed lookup must not leave its body in sha");
+  assert.match(write.run, /git hash-object/, "an unchanged cask skips the write");
+  for (const step of job.steps) {
+    const source = JSON.stringify(step);
+    assert.doesNotMatch(source, /persist-credentials|git (?:push|config|commit|add)\b/);
+    if (step !== write) {
+      assert.equal(source.includes(tokenOutput), false, `step ${step.name} must not use the tap token`);
+    }
+  }
 });
 
 test("names no personal access token in any workflow", () => {

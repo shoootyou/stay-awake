@@ -37,7 +37,7 @@ const markdownFiles = (directory) => readdirSync(directory, { withFileTypes: tru
 
 test("writes the public project page as the generated cask homepage", () => {
   const workflow = readFileSync(join(root, ".github/workflows/distribute.yml"), "utf8");
-  const generatorStart = workflow.indexOf("cat > Casks/stay-awake.rb << EOF");
+  const generatorStart = workflow.indexOf('cat > "$RUNNER_TEMP/stay-awake.rb" << EOF');
   const generatorEnd = workflow.indexOf("\n          EOF", generatorStart);
 
   assert.notEqual(generatorStart, -1, "cask generator heredoc");
