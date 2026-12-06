@@ -19,7 +19,7 @@ jobs:
   update-homebrew:
     name: Update Homebrew Cask
     runs-on: macos-latest
-    environment: public
+    environment: release
     steps:
       - name: Extract version
         id: version
@@ -47,11 +47,23 @@ jobs:
           echo "SHA256=${SHA256}" >> "$GITHUB_ENV"
           echo "Computed SHA256: ${SHA256}"
 
+      # The token reaches the tap only and can only write its contents; the action revokes it when
+      # the job ends.
+      - name: Create the tap token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: tap-token
+        with:
+          client-id: ${{ secrets.RELEASER_GITHUB_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}
+          owner: shoootyou
+          repositories: homebrew-tap
+          permission-contents: write
+
       - name: Checkout Homebrew tap
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: shoootyou/homebrew-tap
-          token: ${{ secrets.TAP_GITHUB_TOKEN }}
+          token: ${{ steps.tap-token.outputs.token }}
           path: homebrew-tap
 
       - name: Update cask formula
@@ -85,9 +97,14 @@ jobs:
         working-directory: homebrew-tap
         env:
           VERSION_OUT: ${{ steps.version.outputs.version }}
+          APP_SLUG: ${{ steps.tap-token.outputs.app-slug }}
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # The commit is the App's bot: its noreply email needs the numeric user id.
+          BOT="${APP_SLUG}[bot]"
+          BOT_ID=$(gh api "/users/${BOT}" --jq .id)
+          git config user.name "${BOT}"
+          git config user.email "${BOT_ID}+${BOT}@users.noreply.github.com"
           git add Casks/
           git diff --cached --quiet && echo "No changes to commit" && exit 0
           git commit -m "stay-awake ${VERSION_OUT}"
