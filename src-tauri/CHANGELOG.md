@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/shoootyou/stay-awake/compare/v1.2.1...v1.2.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **deps:** update every dependency to its newest release and split the Rust modules by job ([6fdb1bb](https://github.com/shoootyou/stay-awake/commit/6fdb1bb3220986aa690bd8835a9f186b5d0187a1))
+
 ## [1.2.1](https://github.com/shoootyou/stay-awake/compare/v1.2.0...v1.2.1) (2026-11-06)
 
 
