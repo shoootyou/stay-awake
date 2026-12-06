@@ -87,7 +87,7 @@ const handlerEntries = (source) => {
 const registeredCommands = (source) => {
   const handler = handlerEntries(source);
   const entries = handler.replace(/#\[[^\]]*\]\s*/g, "");
-  return new Set([...entries.matchAll(/^\s*([a-z][a-z0-9_]*)\s*,/gm)].map((match) => match[1]));
+  return new Set([...entries.matchAll(/^\s*(?:[a-z][a-z0-9_]*::)*([a-z][a-z0-9_]*)\s*,/gm)].map((match) => match[1]));
 };
 const dynamicIds = (source) => new Set([...source.matchAll(/(?:\.id\s*=|setAttribute\(\s*["']id["']\s*,)\s*["']([\w-]+)/g)]
   .map((match) => match[1]));
@@ -306,7 +306,7 @@ test("keeps bundled pages, local resources, CSP, and used icons available", () =
   const csp = config.app.security.csp;
   assert.equal(csp, expectedCsp);
   assert.deepEqual(config.app.windows, [], "Tauri windows are created dynamically");
-  const dynamicPages = [...read("src-tauri/src/lib.rs").matchAll(/WebviewUrl::App\("([^"\\]+)"/g)]
+  const dynamicPages = [...read("src-tauri/src/app_windows.rs").matchAll(/WebviewUrl::App\("([^"\\]+)"/g)]
     .map((match) => match[1]);
   assert.deepEqual(sorted(dynamicPages), ["about.html", "settings.html"]);
   for (const page of dynamicPages) assert.ok(existsSync(join(root, "src", page)), `missing dynamic Tauri page ${page}`);

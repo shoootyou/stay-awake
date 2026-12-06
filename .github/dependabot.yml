@@ -57,7 +57,3 @@ updates:
         applies-to: "version-updates"
         patterns: ["*"]
         update-types: ["minor", "patch"]
-    # zbus 6 deferred: tauri-plugin-single-instance requires zbus 5; revisit when it supports zbus 6
-    ignore:
-      - dependency-name: "zbus"
-        update-types: ["version-update:semver-major"]

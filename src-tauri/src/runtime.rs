@@ -1,6 +1,6 @@
 use crate::config::{AppConfig, AppMode, JiggleMode};
 use crate::schedule::{Clock, Occurrence, Schedule, ScheduleEvaluation};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::time::Duration;
 
 pub(crate) const SUPERVISOR_PERIOD: Duration = Duration::from_millis(250);
@@ -31,7 +31,7 @@ pub(crate) enum OverrideState {
     None,
     SkipWindow(Occurrence),
     ForceOn {
-        until: Option<DateTime<Utc>>,
+        until: Option<Timestamp>,
     },
 }
 
@@ -524,7 +524,7 @@ impl Supervisor {
         &mut self,
         input: ReconcileInput<'_>,
         backend: &mut dyn EngineBackend,
-        at: DateTime<Utc>,
+        at: Timestamp,
         evaluation_error: String,
     ) -> Result<RuntimeSnapshot, String> {
         self.override_state = OverrideState::None;
@@ -613,14 +613,22 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone};
+    use crate::schedule::LocalResult;
+    use jiff::civil::{date, DateTime, Time, Weekday};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, ZonedDateTime};
 
-    fn at(hour: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 3, 2, hour, 0, 0).unwrap()
+    fn at(hour: i8) -> Timestamp {
+        as_utc(date(2026, 3, 2).at(hour, 0, 0, 0))
+    }
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
     }
     fn occurrence() -> Occurrence {
         Occurrence {
-            start_day: NaiveDate::from_ymd_opt(2026, 3, 2).unwrap(),
+            start_day: date(2026, 3, 2),
             start: at(9),
             end: at(17),
         }
@@ -631,7 +639,7 @@ mod tests {
             at: if inside { at(10) } else { at(18) },
             current: inside.then_some(occurrence.clone()),
             next: Some(Occurrence {
-                start: at(18) + chrono::Duration::days(1),
+                start: at(18) + SignedDuration::from_hours(24),
                 ..occurrence
             }),
         }
@@ -739,7 +747,7 @@ mod tests {
                             OverrideState::None,
                             OverrideState::SkipWindow(current.clone()),
                             OverrideState::ForceOn {
-                                until: Some(at(18) + chrono::Duration::days(1)),
+                                until: Some(at(18) + SignedDuration::from_hours(24)),
                             },
                         ] {
                             let window = evaluation(inside);
@@ -902,7 +910,7 @@ mod tests {
                 false,
                 true,
                 OverrideState::ForceOn {
-                    until: Some(at(18) + chrono::Duration::days(1)),
+                    until: Some(at(18) + SignedDuration::from_hours(24)),
                 },
                 LifecycleEvent::TrayToggle,
                 false,
@@ -1007,7 +1015,7 @@ mod tests {
                 false,
                 false,
                 OverrideState::ForceOn {
-                    until: Some(at(18) + chrono::Duration::days(1)),
+                    until: Some(at(18) + SignedDuration::from_hours(24)),
                 },
                 event,
                 false,
@@ -1043,9 +1051,9 @@ mod tests {
     fn non_entry_always_on_config_change_preserves_actual_activity() {
         let disabled = Schedule {
             enabled: false,
-            start: chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("valid time"),
-            end: chrono::NaiveTime::from_hms_opt(10, 0, 0).expect("valid time"),
-            days: vec![chrono::Weekday::Mon],
+            start: Time::new(9, 0, 0, 0).expect("valid time"),
+            end: Time::new(10, 0, 0, 0).expect("valid time"),
+            days: vec![Weekday::Monday],
         };
         let previous = RuntimePolicy {
             mode: AppMode::AlwaysOn,
@@ -1077,16 +1085,16 @@ mod tests {
     struct UnresolvableClock;
 
     impl Clock for UnresolvableClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             at(10)
         }
 
-        fn to_local(&self, instant: DateTime<Utc>) -> chrono::DateTime<chrono::FixedOffset> {
-            instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(&self, _: chrono::NaiveDateTime) -> chrono::LocalResult<DateTime<Utc>> {
-            chrono::LocalResult::None
+        fn resolve_local(&self, _: DateTime) -> LocalResult<Timestamp> {
+            LocalResult::None
         }
     }
 
@@ -1187,7 +1195,7 @@ mod tests {
             true,
             true,
             OverrideState::ForceOn {
-                until: Some(at(18) + chrono::Duration::days(1)),
+                until: Some(at(18) + SignedDuration::from_hours(24)),
             },
             LifecycleEvent::Tick,
             false,
@@ -1220,7 +1228,7 @@ mod tests {
                                 OverrideState::SkipWindow(occurrence())
                             } else {
                                 OverrideState::ForceOn {
-                                    until: Some(at(18) + chrono::Duration::days(1)),
+                                    until: Some(at(18) + SignedDuration::from_hours(24)),
                                 }
                             });
                         }
@@ -1277,11 +1285,11 @@ mod tests {
     }
 
     struct AdvancingClock {
-        now: std::sync::Mutex<DateTime<Utc>>,
+        now: std::sync::Mutex<Timestamp>,
     }
 
     impl AdvancingClock {
-        fn new(now: DateTime<Utc>) -> Self {
+        fn new(now: Timestamp) -> Self {
             Self {
                 now: std::sync::Mutex::new(now),
             }
@@ -1289,28 +1297,25 @@ mod tests {
 
         fn advance_periods(&self, periods: i64) {
             let mut now = self.now.lock().expect("test clock lock");
-            *now += chrono::Duration::milliseconds(250 * periods);
+            *now += SignedDuration::from_millis(250 * periods);
         }
 
-        fn jump_to(&self, instant: DateTime<Utc>) {
+        fn jump_to(&self, instant: Timestamp) {
             *self.now.lock().expect("test clock lock") = instant;
         }
     }
 
     impl Clock for AdvancingClock {
-        fn now(&self) -> DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             *self.now.lock().expect("test clock lock")
         }
 
-        fn to_local(&self, instant: DateTime<Utc>) -> chrono::DateTime<chrono::FixedOffset> {
-            instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(
-            &self,
-            local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> LocalResult<Timestamp> {
+            LocalResult::Single(as_utc(local))
         }
     }
 
@@ -1407,9 +1412,9 @@ mod tests {
     fn idle_supervisor_starts_the_next_window_on_its_first_tick() {
         let clock = AdvancingClock::new(
             at(8)
-                + chrono::Duration::minutes(59)
-                + chrono::Duration::seconds(59)
-                + chrono::Duration::milliseconds(750),
+                + SignedDuration::from_mins(59)
+                + SignedDuration::from_secs(59)
+                + SignedDuration::from_millis(750),
         );
         let config = scheduled_config(AppMode::Manual, JiggleMode::MouseSubtle);
         let mut supervisor = Supervisor::new();

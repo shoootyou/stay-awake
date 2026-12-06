@@ -4,7 +4,7 @@ This guide covers local setup, checks, and contribution conventions.
 
 ## Development Prerequisites
 
-- Rust `1.99.1`, pinned in `rust-toolchain.toml`
+- Rust `1.100.1`, pinned in `rust-toolchain.toml`
 - Node.js 26, matching CI
 - Tauri CLI: `cargo install tauri-cli`
 
@@ -40,6 +40,21 @@ Run the release-workflow contract tests from the repository root:
 ```sh
 npm ci && npm test
 ```
+
+## Pull request checks
+
+CI runs on pull requests to `main` and on nothing else. Besides the commands above it:
+
+- runs `cargo test` on macOS and Linux, and Clippy on both: Linux in `Rust: Fmt & Clippy`, macOS in
+  `Build: macos-latest`;
+- runs `cargo check --locked --all-targets` on Windows (the `Rust: Check (windows-latest)` job). It
+  only compiles: Windows is not a supported platform yet;
+- builds the release bundles without signing, notarization or updater artifacts (the `Bundle` jobs):
+  `.app` and `.dmg` on macOS, `.deb` on Linux. To repeat it locally:
+
+  ```sh
+  npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  ```
 
 ## Icons
 

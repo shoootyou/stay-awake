@@ -16,8 +16,6 @@ use crate::platform::{MouseDriver, PowerInhibitor};
 use crate::runtime::{
     normalize_override, should_jiggle, JiggleInput, JigglePolicy, LifecycleEvent, NormalizeInput,
 };
-#[cfg(test)]
-use crate::schedule::SystemClock;
 use crate::schedule::{evaluate_schedule, Clock, Schedule, ScheduleInput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,25 +37,6 @@ struct WorkerSnapshot {
     policy: JigglePolicy,
 }
 
-#[cfg(test)]
-pub fn is_within_schedule(config: &AppConfig) -> bool {
-    if !config.schedule_enabled {
-        return true;
-    }
-    let clock = SystemClock;
-    let schedule = match Schedule::from_config(config) {
-        Ok(schedule) => schedule,
-        Err(_) => return false,
-    };
-    evaluate_schedule(ScheduleInput {
-        schedule: &schedule,
-        at: clock.now(),
-        clock: &clock,
-    })
-    .map(|evaluation| evaluation.in_window())
-    .unwrap_or(false)
-}
-
 pub struct Engine {
     state: EngineState,
     mouse_driver: Arc<dyn MouseDriver>,
@@ -70,15 +49,6 @@ pub struct Engine {
 }
 
 impl Engine {
-    #[cfg(test)]
-    pub fn new(
-        mouse_driver: Box<dyn MouseDriver>,
-        power_inhibitor: Box<dyn PowerInhibitor>,
-        config: Arc<Mutex<AppConfig>>,
-    ) -> Self {
-        Self::new_with_clock(mouse_driver, power_inhibitor, config, Arc::new(SystemClock))
-    }
-
     pub(crate) fn new_with_clock(
         mouse_driver: Box<dyn MouseDriver>,
         power_inhibitor: Box<dyn PowerInhibitor>,
@@ -167,14 +137,6 @@ impl Engine {
 
     pub fn is_active(&self) -> bool {
         self.state == EngineState::Active
-    }
-    #[cfg(test)]
-    pub fn state_name(&self) -> &str {
-        if self.is_active() {
-            "active"
-        } else {
-            "idle"
-        }
     }
 
     pub(crate) fn set_jiggle_policy(&mut self, policy: JigglePolicy) {
@@ -378,12 +340,43 @@ mod tests {
      */
     use super::*;
     use crate::runtime::OverrideState;
-    use chrono::{TimeZone, Utc};
+    use crate::schedule::SystemClock;
+    use jiff::civil::{date, DateTime};
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp, ZonedDateTime};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Instant;
 
+    impl Engine {
+        fn new(
+            mouse_driver: Box<dyn MouseDriver>,
+            power_inhibitor: Box<dyn PowerInhibitor>,
+            config: Arc<Mutex<AppConfig>>,
+        ) -> Self {
+            Self::new_with_clock(mouse_driver, power_inhibitor, config, Arc::new(SystemClock))
+        }
+
+        fn state_name(&self) -> &str {
+            if self.is_active() {
+                "active"
+            } else {
+                "idle"
+            }
+        }
+    }
+
     const WORKER_EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn as_utc(local: DateTime) -> Timestamp {
+        TimeZone::UTC
+            .to_timestamp(local)
+            .expect("UTC has no ambiguous local times")
+    }
+
+    fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+        as_utc(date(year, month, day).at(hour, minute, 0, 0))
+    }
 
     struct Mouse;
 
@@ -428,51 +421,39 @@ mod tests {
         }
     }
 
-    struct FixedClock(chrono::DateTime<Utc>);
+    struct FixedClock(Timestamp);
 
     impl Clock for FixedClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.0
         }
 
-        fn to_local(
-            &self,
-            instant: chrono::DateTime<Utc>,
-        ) -> chrono::DateTime<chrono::FixedOffset> {
-            instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset exists"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(
-            &self,
-            local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<chrono::DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> crate::schedule::LocalResult<Timestamp> {
+            crate::schedule::LocalResult::Single(as_utc(local))
         }
     }
 
     struct CountingFixedClock {
-        instant: chrono::DateTime<Utc>,
+        instant: Timestamp,
         ticks: Arc<AtomicUsize>,
     }
 
     impl Clock for CountingFixedClock {
-        fn now(&self) -> chrono::DateTime<Utc> {
+        fn now(&self) -> Timestamp {
             self.ticks.fetch_add(1, Ordering::SeqCst);
             self.instant
         }
 
-        fn to_local(
-            &self,
-            instant: chrono::DateTime<Utc>,
-        ) -> chrono::DateTime<chrono::FixedOffset> {
-            instant.with_timezone(&chrono::FixedOffset::east_opt(0).expect("UTC offset exists"))
+        fn to_local(&self, instant: Timestamp) -> ZonedDateTime {
+            instant.to_zoned_datetime(TimeZone::UTC)
         }
 
-        fn resolve_local(
-            &self,
-            local: chrono::NaiveDateTime,
-        ) -> chrono::LocalResult<chrono::DateTime<Utc>> {
-            chrono::LocalResult::Single(local.and_utc())
+        fn resolve_local(&self, local: DateTime) -> crate::schedule::LocalResult<Timestamp> {
+            crate::schedule::LocalResult::Single(as_utc(local))
         }
     }
 
@@ -689,7 +670,7 @@ mod tests {
     #[test]
     fn jiggle_policy_retains_force_on_for_the_worker() {
         let (mut engine, _, _) = engine(false);
-        let until = chrono::Utc::now();
+        let until = Timestamp::now();
 
         engine.set_jiggle_policy(JigglePolicy {
             override_state: OverrideState::ForceOn { until: Some(until) },
@@ -705,10 +686,7 @@ mod tests {
 
     #[test]
     fn injected_clock_allows_outside_schedule_jiggles_only_for_force_on() {
-        let outside = Utc
-            .with_ymd_and_hms(2026, 3, 2, 18, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let outside = utc(2026, 3, 2, 18, 0);
         let config = Arc::new(Mutex::new(AppConfig {
             jiggle_mode: JiggleMode::MouseZen,
             interval_secs: 1,
@@ -750,7 +728,7 @@ mod tests {
         );
         with_force.set_jiggle_policy(JigglePolicy {
             override_state: OverrideState::ForceOn {
-                until: Some(outside + chrono::Duration::hours(1)),
+                until: Some(outside + SignedDuration::from_hours(1)),
             },
         });
         with_force.start().expect("engine starts with ForceOn");
@@ -762,10 +740,7 @@ mod tests {
 
     #[test]
     fn config_updates_clear_force_on_only_when_the_runtime_policy_changes() {
-        let outside = Utc
-            .with_ymd_and_hms(2026, 3, 2, 18, 0, 0)
-            .single()
-            .expect("fixed instant exists");
+        let outside = utc(2026, 3, 2, 18, 0);
         let config = Arc::new(Mutex::new(AppConfig {
             schedule_enabled: true,
             schedule_days: vec!["mon".to_owned()],
@@ -778,7 +753,7 @@ mod tests {
         );
         let force_on = JigglePolicy {
             override_state: OverrideState::ForceOn {
-                until: Some(outside + chrono::Duration::hours(1)),
+                until: Some(outside + SignedDuration::from_hours(1)),
             },
         };
         engine.set_jiggle_policy(force_on.clone());
@@ -827,7 +802,7 @@ mod tests {
             }),
             power_config,
             Arc::new(CountingFixedClock {
-                instant: Utc::now(),
+                instant: Timestamp::now(),
                 ticks: Arc::clone(&power_only_ticks),
             }),
         );

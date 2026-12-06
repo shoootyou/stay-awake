@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
       - run: npm ci
@@ -32,7 +32,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
       - name: Install dependencies
@@ -49,7 +49,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           components: clippy, rustfmt
           cache-workspaces: src-tauri
 
@@ -86,7 +86,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           cache-workspaces: src-tauri
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -107,7 +107,8 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
+          components: clippy
           cache-workspaces: src-tauri
 
       - name: Install Linux dependencies
@@ -115,7 +116,7 @@ jobs:
         run: scripts/install-linux-dependencies.sh
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -138,6 +139,76 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked
 
+      - name: Run Clippy (macOS code paths)
+        if: runner.os == 'macOS'
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
       - name: Cargo test
         working-directory: src-tauri
         run: cargo test --locked
+
+  windows-check:
+    name: "Rust: Check (windows-latest)"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: 1.100.1
+          cache-workspaces: src-tauri
+
+      # Compile only: Windows is not a supported platform yet, so no tests and no bundle.
+      - name: Cargo check
+        working-directory: src-tauri
+        run: cargo check --locked --all-targets
+
+  bundle:
+    name: "Bundle: ${{ matrix.os }}"
+    needs: [lint-and-check, cargo-audit]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: 1.100.1
+          cache-workspaces: src-tauri
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-dependencies.sh
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # Same bundles as release.yml, without signing, notarization or updater artifacts.
+      # The updater key is a release secret, so createUpdaterArtifacts is turned off here.
+      - name: Build unsigned bundles
+        env:
+          TAURI_LINUX_AYATANA_APPINDICATOR: true
+        run: npx tauri build --ci --verbose --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Check the bundles exist
+        working-directory: src-tauri/target/release/bundle
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -d "macos/Stay Awake.app"
+            ls dmg/*.dmg
+          else
+            ls deb/*.deb
+          fi
