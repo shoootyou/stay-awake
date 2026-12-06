@@ -6,7 +6,12 @@
  *   - Requires CI and distribution jobs to inherit only their documented top-level grant.
  *   - Rejects unknown workflows and jobs, including jobs with extra read scopes.
  *   - Allows only Release Please to call the release workflow and release only by workflow_call.
- *   - Confines signing secrets to release and public-environment access to signing or cask jobs.
+ *   - Confines signing secrets to release and gives each job only its documented environment.
+ *   - Confines the GitHub App secrets to one token step in each of the two jobs that write to a
+ *     repository, scoped to one repository and the permissions the job needs.
+ *   - Requires the cask to be written through the contents API with the tap token, without a
+ *     checkout of the tap, and with no git credential or git commit commands in that job.
+ *   - Rejects any workflow that names the retired tap token.
  *   - Runs Release Please only for pushes to main and forwards its release tag to callers.
  * @edge-cases
  *   - Rejects read-all and write-all permission shorthands.
@@ -38,10 +43,7 @@ const expectedJobPermissions = new Map([
   ["ci.yml:windows-check", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:bundle", { declaration: "inherit", permissions: { contents: "read" } }],
   ["distribute.yml:update-homebrew", { declaration: "inherit", permissions: { contents: "read" } }],
-  ["release-please.yml:release-please", {
-    declaration: "explicit",
-    permissions: { contents: "write", "pull-requests": "write", issues: "write" },
-  }],
+  ["release-please.yml:release-please", { declaration: "explicit", permissions: {} }],
   ["release-please.yml:build", { declaration: "explicit", permissions: { contents: "write" } }],
   ["release-please.yml:distribute", { declaration: "explicit", permissions: { contents: "read" } }],
   ["release.yml:create-release", { declaration: "explicit", permissions: { contents: "write" } }],
@@ -67,13 +69,31 @@ const triggerNames = (workflow) => {
   if (Array.isArray(triggers)) return triggers;
   return triggers && typeof triggers === "object" ? Object.keys(triggers) : [];
 };
-const hasPublicEnvironment = (job) => job.environment === "public"
-  || job.environment?.name === "public";
-const expectedPublicEnvironmentJobs = new Set([
-  "release.yml:build-macos",
-  "distribute.yml:update-homebrew",
+const environmentName = (job) => job.environment?.name ?? job.environment;
+const expectedEnvironments = new Map([
+  ["release.yml:build-macos", "public"],
+  ["release-please.yml:release-please", "release"],
+  ["distribute.yml:update-homebrew", "release"],
 ]);
-const allowedTapReferences = new Set(["github.token", "secrets.TAP_GITHUB_TOKEN"]);
+const tokenAction = /^actions\/create-github-app-token@[0-9a-f]{40}$/;
+const expectedTokenSteps = new Map([
+  ["release-please.yml:release-please", {
+    repositories: "stay-awake",
+    permissions: { contents: "write", "pull-requests": "write", issues: "write" },
+  }],
+  ["distribute.yml:update-homebrew", {
+    repositories: "homebrew-tap",
+    permissions: { contents: "write" },
+  }],
+]);
+const allowedTapReferences = new Set([
+  "github.token",
+  "secrets.RELEASER_GITHUB_CLIENT_ID",
+  "secrets.RELEASER_GITHUB_PRIVATE_KEY",
+]);
+const readWorkflowSources = () => readdirSync(workflowsDirectory)
+  .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
+  .map((name) => [name, readFileSync(join(workflowsDirectory, name), "utf8")]);
 const assertWorkflowPermissions = (workflows) => {
   assert.deepEqual(
     [...workflows.keys()],
@@ -149,7 +169,7 @@ test("allows release builds only from the release-please reusable-workflow calle
   assert.deepEqual(callers, ["release-please.yml:build"], "release workflow callers");
 });
 
-test("confines signing secrets and the public environment to release and cask jobs", () => {
+test("confines signing secrets and the environments to the jobs that need them", () => {
   const workflows = readWorkflows();
   const release = workflows.get("release.yml");
   const signingNames = [...new Set(
@@ -161,13 +181,10 @@ test("confines signing secrets and the public environment to release and cask jo
     for (const [jobName, job] of Object.entries(workflow.jobs)) {
       const jobLabel = label(workflowName, jobName);
       assert.equal(
-        Object.hasOwn(job, "environment"),
-        expectedPublicEnvironmentJobs.has(`${workflowName}:${jobName}`),
-        `${jobLabel} public environment access`,
+        environmentName(job),
+        expectedEnvironments.get(`${workflowName}:${jobName}`),
+        `${jobLabel} environment`,
       );
-      if (expectedPublicEnvironmentJobs.has(`${workflowName}:${jobName}`)) {
-        assert.equal(hasPublicEnvironment(job), true, `${jobLabel} must use environment public`);
-      }
       if (workflowName !== "release.yml") {
         for (const signingName of signingNames) {
           assert.equal(
@@ -181,7 +198,7 @@ test("confines signing secrets and the public environment to release and cask jo
         const references = JSON.stringify(job).match(/(?:secrets\.[A-Z0-9_]+|github\.token)/g) ?? [];
         assert.ok(
           references.every((reference) => allowedTapReferences.has(reference)),
-          `${jobLabel} may use only its tap secret and github.token`,
+          `${jobLabel} may use only the App secrets and github.token`,
         );
       }
     }
@@ -204,4 +221,101 @@ test("runs release please only for main pushes and forwards its created release 
   );
   assert.equal(releasePlease.jobs.distribute.if, releaseCreated, "distribution release-created guard");
   assert.equal(releasePlease.jobs.distribute.with.tag_name, tagName, "distribution tag source");
+});
+
+test("keeps the GitHub App secrets in one scoped token step per writing job", () => {
+  const workflows = readWorkflows();
+  const stepsWithAppSecrets = [];
+
+  for (const [workflowName, workflow] of workflows) {
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+      const key = `${workflowName}:${jobName}`;
+      const jobLabel = label(workflowName, jobName);
+      const naming = (job.steps ?? []).filter((step) => JSON.stringify(step).includes("RELEASER_"));
+      assert.equal(
+        JSON.stringify({ ...job, steps: undefined }).includes("RELEASER_"),
+        false,
+        `${jobLabel} must name the App secrets only inside steps`,
+      );
+      const expected = expectedTokenSteps.get(key);
+      if (!expected) {
+        assert.deepEqual(naming, [], `${jobLabel} must not name the App secrets`);
+        continue;
+      }
+
+      assert.equal(naming.length, 1, `${jobLabel} must name the App secrets in one step`);
+      const [step] = naming;
+      stepsWithAppSecrets.push(key);
+      assert.match(step.uses, tokenAction, `${jobLabel} token step must be a pinned token action`);
+      const permissionInputs = Object.fromEntries(Object.entries(step.with)
+        .filter(([input]) => input.startsWith("permission-"))
+        .map(([input, value]) => [input.slice("permission-".length), value]));
+      assert.deepEqual(permissionInputs, expected.permissions, `${jobLabel} token permissions`);
+      assert.equal(step.with.owner, "shoootyou", `${jobLabel} token owner`);
+      assert.equal(step.with.repositories, expected.repositories, `${jobLabel} token repository`);
+      assert.equal(
+        step.with["client-id"],
+        "${{ secrets.RELEASER_GITHUB_CLIENT_ID }}",
+        `${jobLabel} token client id`,
+      );
+      assert.equal(
+        step.with["private-key"],
+        "${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}",
+        `${jobLabel} token private key`,
+      );
+      assert.deepEqual(
+        Object.keys(step.with).filter((input) => !input.startsWith("permission-")).sort(),
+        ["client-id", "owner", "private-key", "repositories"],
+        `${jobLabel} token inputs`,
+      );
+    }
+  }
+
+  assert.deepEqual(stepsWithAppSecrets.sort(), [...expectedTokenSteps.keys()].sort());
+});
+
+test("hands the release-please App token to release-please", () => {
+  const steps = readWorkflows().get("release-please.yml").jobs["release-please"].steps;
+  const tokenStep = steps.find((step) => step.uses?.startsWith("actions/create-github-app-token@"));
+  const releaseStep = steps.find((step) => step.uses?.startsWith("googleapis/release-please-action@"));
+
+  assert.equal(
+    releaseStep.with.token,
+    `\${{ steps.${tokenStep.id}.outputs.token }}`,
+    "release-please token",
+  );
+});
+
+test("writes the cask through the contents API with the tap token and no checkout", () => {
+  const job = readWorkflows().get("distribute.yml").jobs["update-homebrew"];
+  const tokenStep = job.steps.find((step) => step.uses?.startsWith("actions/create-github-app-token@"));
+  const tokenOutput = `\${{ steps.${tokenStep.id}.outputs.token }}`;
+  const writes = job.steps.filter((step) => /gh api\b[^]*--method PUT/.test(step.run ?? ""));
+
+  assert.deepEqual(
+    job.steps.filter((step) => step.uses?.startsWith("actions/checkout@")),
+    [],
+    "the tap must not be checked out",
+  );
+  assert.equal(writes.length, 1, "one step writes the cask");
+  const [write] = writes;
+  assert.equal(write.env.GH_TOKEN, tokenOutput, "the write step uses the tap token");
+  assert.match(write.run, /repos\/shoootyou\/homebrew-tap\/contents\/Casks\/stay-awake\.rb/);
+  assert.match(write.run, /-f branch=main/);
+  assert.match(write.run, /\$\{sha:\+-f sha="\$sha"\}/, "an update sends the sha it replaces");
+  assert.match(write.run, /\|\| sha=\n/, "a failed lookup must not leave its body in sha");
+  assert.match(write.run, /git hash-object/, "an unchanged cask skips the write");
+  for (const step of job.steps) {
+    const source = JSON.stringify(step);
+    assert.doesNotMatch(source, /persist-credentials|git (?:push|config|commit|add)\b/);
+    if (step !== write) {
+      assert.equal(source.includes(tokenOutput), false, `step ${step.name} must not use the tap token`);
+    }
+  }
+});
+
+test("names no personal access token in any workflow", () => {
+  for (const [name, source] of readWorkflowSources()) {
+    assert.doesNotMatch(source, /TAP_GITHUB_TOKEN/, `.github/workflows/${name} names the tap token`);
+  }
 });

@@ -361,7 +361,7 @@ test("pins every external workflow action to a SHA with a version comment", () =
     [".github/workflows/release.yml", 10],
     [".github/workflows/ci.yml", 18],
     [".github/workflows/distribute.yml", 1],
-    [".github/workflows/release-please.yml", 1],
+    [".github/workflows/release-please.yml", 2],
   ]) {
     const externalActions = read(path).split("\n")
       .map((line) => /^\s*(?:-\s+)?uses:\s*(.+)$/.exec(line)?.[1])
