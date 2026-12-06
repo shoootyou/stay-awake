@@ -47,34 +47,13 @@ jobs:
           echo "SHA256=${SHA256}" >> "$GITHUB_ENV"
           echo "Computed SHA256: ${SHA256}"
 
-      # The token reaches the tap only and can only write its contents; the action revokes it when
-      # the job ends.
-      - name: Create the tap token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: tap-token
-        with:
-          client-id: ${{ secrets.RELEASER_GITHUB_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}
-          owner: shoootyou
-          repositories: homebrew-tap
-          permission-contents: write
-
-      - name: Checkout Homebrew tap
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: shoootyou/homebrew-tap
-          token: ${{ steps.tap-token.outputs.token }}
-          path: homebrew-tap
-
-      - name: Update cask formula
-        working-directory: homebrew-tap
+      - name: Render the cask
         env:
           VERSION_OUT: ${{ steps.version.outputs.version }}
           REPO: ${{ github.repository }}
         run: |
           VERSION="${VERSION_OUT}"
-          mkdir -p Casks
-          cat > Casks/stay-awake.rb << EOF
+          cat > "$RUNNER_TEMP/stay-awake.rb" << EOF
           cask "stay-awake" do
             version "${VERSION}"
             sha256 "${SHA256}"
@@ -93,19 +72,35 @@ jobs:
           end
           EOF
 
-      - name: Commit and push
-        working-directory: homebrew-tap
+      # The token reaches the tap only and can only write its contents; the action revokes it when
+      # the job ends. The tap is never checked out, so no credential is left on the runner.
+      - name: Create the tap token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: tap-token
+        with:
+          client-id: ${{ secrets.RELEASER_GITHUB_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}
+          owner: shoootyou
+          repositories: homebrew-tap
+          permission-contents: write
+
+      # The contents API commits as the App and GitHub signs the commit.
+      - name: Write the cask to the tap
         env:
-          VERSION_OUT: ${{ steps.version.outputs.version }}
-          APP_SLUG: ${{ steps.tap-token.outputs.app-slug }}
           GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
-          # The commit is the App's bot: its noreply email needs the numeric user id.
-          BOT="${APP_SLUG}[bot]"
-          BOT_ID=$(gh api "/users/${BOT}" --jq .id)
-          git config user.name "${BOT}"
-          git config user.email "${BOT_ID}+${BOT}@users.noreply.github.com"
-          git add Casks/
-          git diff --cached --quiet && echo "No changes to commit" && exit 0
-          git commit -m "stay-awake ${VERSION_OUT}"
-          git push
+          file=repos/shoootyou/homebrew-tap/contents/Casks/stay-awake.rb
+          rendered="$RUNNER_TEMP/stay-awake.rb"
+          # An update needs the sha of the file it replaces; the first release has none.
+          sha=$(gh api "$file?ref=main" --jq .sha 2>/dev/null) || sha=
+          # The sha of a file is the git hash of its content, so an equal hash means no change.
+          if [ -n "$sha" ] && [ "$sha" = "$(git hash-object "$rendered")" ]; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          gh api --method PUT "$file" \
+            -f branch=main \
+            -f message="stay-awake ${VERSION_OUT}" \
+            -f content="$(base64 < "$rendered" | tr -d '\n')" \
+            ${sha:+-f sha="$sha"}
