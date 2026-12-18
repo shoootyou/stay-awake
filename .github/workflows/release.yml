@@ -136,6 +136,7 @@ jobs:
 
       - name: Build and upload release assets
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
@@ -203,6 +204,7 @@ jobs:
       - name: Build and upload release assets
         id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_LINUX_AYATANA_APPINDICATOR: true
