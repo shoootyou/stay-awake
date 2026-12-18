@@ -4,15 +4,17 @@ Stay Awake is released from `main` by [Release Please](https://github.com/google
 
 ## How a release happens
 
-Changes reach `main` through pull requests, and the repository merges by squash only. The squash commit takes the title of the pull request, and that title decides the next version through [Conventional Commits](https://www.conventionalcommits.org/): `feat` raises the minor, `fix` raises the patch, and a `!` after the type or a `BREAKING CHANGE:` footer raises the major. A type that does not release, such as `docs`, `chore` or `ci`, opens no release pull request. Only changes under `src`, `src-tauri`, `package.json` and `package-lock.json` count, as `include-paths` in [`release-please-config.json`](../release-please-config.json) says.
+Changes reach `main` through pull requests, and the repository merges by squash only. The squash commit takes the title of the pull request, and that title decides the next version through [Conventional Commits](https://www.conventionalcommits.org/): `feat` raises the minor, `fix`, `perf` and `revert` raise the patch, and a `!` after the type or a `BREAKING CHANGE:` footer raises the major. A type that does not release, such as `docs`, `chore` or `ci`, opens no release pull request unless the change is breaking. Only changes under `src`, `src-tauri`, `package.json` and `package-lock.json` count, as `include-paths` in [`release-please-config.json`](../release-please-config.json) says.
 
 | Step | Workflow and job | What it does |
 |---|---|---|
-| 1 | [`release-please.yml`](../.github/workflows/release-please.yml), `release-please` | Runs on every push to `main` and nothing else starts it. It makes a token from the release App and runs Release Please. When `main` holds a `feat` or a `fix` since the last release, it opens the release pull request, or updates the open one. The branch is `release-please--branches--main--components--stay-awake` and the title is `chore(main): release X.Y.Z`. |
+| 1 | [`release-please.yml`](../.github/workflows/release-please.yml), `release-please` | Runs on every push to `main` and nothing else starts it. It makes a token from the release App and runs Release Please. When `main` holds a `feat`, `fix`, `perf` or `revert` commit, or a breaking change, since the last release, it opens the release pull request, or updates the open one. The branch is `release-please--branches--main--components--stay-awake` and the title is `chore(main): release X.Y.Z`. |
 | 2 | A person | Reads the release pull request, waits for CI, which starts on it because the App opened it, and squash-merges it. The merge is the release. |
 | 3 | `release-please` again | The merge runs the workflow once more. This time Release Please creates the tag `vX.Y.Z` and the GitHub release, and the next two steps run. |
 | 4 | [`release.yml`](../.github/workflows/release.yml), `build` | Finds the release for the tag, or creates it if it is missing. Then two jobs build from the tag at the same time. `Build macOS` signs and notarizes with the secrets of environment `public` and uploads the `.dmg`, the `.app.tar.gz`, its `.sig` and `latest.json`. `Build Linux` builds the `.deb` and uploads it. Both upload through [`tauri-action`](https://github.com/tauri-apps/tauri-action). |
 | 5 | [`distribute.yml`](../.github/workflows/distribute.yml), `distribute` | After the build, downloads the `.dmg` from the release and computes its sha256. It makes a token from the release App for `homebrew-tap` alone, and writes `Casks/stay-awake.rb` to `main` of the tap in one call to the contents API. The tap is never checked out, and GitHub signs the commit. When the rendered cask equals the one in the tap, it writes nothing. |
+
+`release.yml` and `distribute.yml` have no trigger of their own. Each is a reusable workflow that takes the tag as an input, and only `release-please.yml` passes it, on a push to `main`. Nobody can start a build or a cask update by hand for a tag of their choice.
 
 The Linux job does not block the release. If it fails, the macOS build, the cask and the release carry on, and `report-linux` adds a warning and a note to the summary of the run saying that the `.deb` is missing. If the macOS job fails, the cask is not written and the tap keeps the previous version.
 
@@ -26,7 +28,7 @@ None of these is checked by the workflows. Read them back after any change.
 
 The App is `personal-releaser`, App id 6158396, owned by the account `shoootyou`. It is private and installed on the account with all its repositories, which covers `stay-awake` and `homebrew-tap`. It has Contents and Pull requests write, GitHub's read-only metadata access, and no permission for administration, issues, packages or workflows.
 
-The `release-please` job asks for a token for `stay-awake` alone, with Contents and Pull requests write. Release Please opens, labels and comments on its pull request with Pull requests write, so it needs no Issues permission. The `update-homebrew` job asks for a token for `homebrew-tap` alone, with Contents write. Both tokens last as long as their job.
+The `release-please` job asks for a token for `stay-awake` alone, with Contents and Pull requests write. Release Please opens, labels and comments on its pull request with Pull requests write, so it needs no Issues permission. The `update-homebrew` job asks for a token for `homebrew-tap` alone, with Contents write. Each token is valid for an hour at most, and the token action revokes it when its job ends.
 
 ### Environment `release`
 
