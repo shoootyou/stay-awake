@@ -28,7 +28,7 @@ env_logger = "0.11"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 jiff = "1"
-tauri-plugin-shell = "2.3.5"
+tauri-plugin-shell = "2.6.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
