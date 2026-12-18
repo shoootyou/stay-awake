@@ -136,7 +136,9 @@ Release Please opens the release PR with a token of the project's GitHub App, so
 
 The macOS build uploads the signed, notarized DMG and updater metadata. The Linux build uploads the amd64 `.deb`; it is nonblocking, so a Linux failure leaves the release and Homebrew cask update running. The workflow adds a warning annotation and run summary when that happens. The distribution workflow updates `shoootyou/homebrew-tap` from the macOS DMG. It writes the cask through the GitHub contents API with an App token limited to that repository, so the tap is never checked out and no credential stays on the runner.
 
-The App's client ID and private key are the secrets `RELEASER_GITHUB_CLIENT_ID` and `RELEASER_GITHUB_PRIVATE_KEY` of the `release` environment, which only `main` can use. Only the Release Please job and the cask job use that environment, and each mints its own short-lived token.
+The App's client ID is the variable `RELEASER_GITHUB_CLIENT_ID` and its private key the secret `RELEASER_GITHUB_PRIVATE_KEY` of the `release` environment, which only `main` can use. Only the Release Please job and the cask job use that environment, and each mints its own short-lived token.
+
+[docs/releasing.md](docs/releasing.md) covers how a release happens, what must exist before a merge and what to do when a run stops.
 
 ## Pull Requests
 

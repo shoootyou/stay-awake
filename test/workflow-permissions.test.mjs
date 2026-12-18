@@ -7,8 +7,9 @@
  *   - Rejects unknown workflows and jobs, including jobs with extra read scopes.
  *   - Allows only Release Please to call the release workflow and release only by workflow_call.
  *   - Confines signing secrets to release and gives each job only its documented environment.
- *   - Confines the GitHub App secrets to one token step in each of the two jobs that write to a
- *     repository, scoped to one repository and the permissions the job needs.
+ *   - Confines the GitHub App variable (client id) and secret (key) to one token step in each of
+ *     the two jobs that write to a repository, scoped to one repository and the permissions the
+ *     job needs, and rejects a client id read from a secret.
  *   - Requires the cask to be written through the contents API with the tap token, without a
  *     checkout of the tap, and with no git credential or git commit commands in that job.
  *   - Rejects any workflow that names the retired tap token.
@@ -79,7 +80,7 @@ const tokenAction = /^actions\/create-github-app-token@[0-9a-f]{40}$/;
 const expectedTokenSteps = new Map([
   ["release-please.yml:release-please", {
     repositories: "stay-awake",
-    permissions: { contents: "write", "pull-requests": "write", issues: "write" },
+    permissions: { contents: "write", "pull-requests": "write" },
   }],
   ["distribute.yml:update-homebrew", {
     repositories: "homebrew-tap",
@@ -88,9 +89,11 @@ const expectedTokenSteps = new Map([
 ]);
 const allowedTapReferences = new Set([
   "github.token",
-  "secrets.RELEASER_GITHUB_CLIENT_ID",
+  "vars.RELEASER_GITHUB_CLIENT_ID",
   "secrets.RELEASER_GITHUB_PRIVATE_KEY",
 ]);
+const appClientId = "${{ vars.RELEASER_GITHUB_CLIENT_ID }}";
+const appPrivateKey = "${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}";
 const readWorkflowSources = () => readdirSync(workflowsDirectory)
   .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
   .map((name) => [name, readFileSync(join(workflowsDirectory, name), "utf8")]);
@@ -195,10 +198,10 @@ test("confines signing secrets and the environments to the jobs that need them",
         }
       }
       if (workflowName === "distribute.yml" && jobName === "update-homebrew") {
-        const references = JSON.stringify(job).match(/(?:secrets\.[A-Z0-9_]+|github\.token)/g) ?? [];
+        const references = JSON.stringify(job).match(/(?:(?:secrets|vars)\.[A-Z0-9_]+|github\.token)/g) ?? [];
         assert.ok(
           references.every((reference) => allowedTapReferences.has(reference)),
-          `${jobLabel} may use only the App secrets and github.token`,
+          `${jobLabel} may use only the App variable and key and github.token`,
         );
       }
     }
@@ -223,7 +226,7 @@ test("runs release please only for main pushes and forwards its created release 
   assert.equal(releasePlease.jobs.distribute.with.tag_name, tagName, "distribution tag source");
 });
 
-test("keeps the GitHub App secrets in one scoped token step per writing job", () => {
+test("keeps the GitHub App variable and key in one scoped token step per writing job", () => {
   const workflows = readWorkflows();
   const stepsWithAppSecrets = [];
 
@@ -235,15 +238,15 @@ test("keeps the GitHub App secrets in one scoped token step per writing job", ()
       assert.equal(
         JSON.stringify({ ...job, steps: undefined }).includes("RELEASER_"),
         false,
-        `${jobLabel} must name the App secrets only inside steps`,
+        `${jobLabel} must name the App variable and key only inside steps`,
       );
       const expected = expectedTokenSteps.get(key);
       if (!expected) {
-        assert.deepEqual(naming, [], `${jobLabel} must not name the App secrets`);
+        assert.deepEqual(naming, [], `${jobLabel} must not name the App variable or key`);
         continue;
       }
 
-      assert.equal(naming.length, 1, `${jobLabel} must name the App secrets in one step`);
+      assert.equal(naming.length, 1, `${jobLabel} must name the App variable and key in one step`);
       const [step] = naming;
       stepsWithAppSecrets.push(key);
       assert.match(step.uses, tokenAction, `${jobLabel} token step must be a pinned token action`);
@@ -253,16 +256,8 @@ test("keeps the GitHub App secrets in one scoped token step per writing job", ()
       assert.deepEqual(permissionInputs, expected.permissions, `${jobLabel} token permissions`);
       assert.equal(step.with.owner, "shoootyou", `${jobLabel} token owner`);
       assert.equal(step.with.repositories, expected.repositories, `${jobLabel} token repository`);
-      assert.equal(
-        step.with["client-id"],
-        "${{ secrets.RELEASER_GITHUB_CLIENT_ID }}",
-        `${jobLabel} token client id`,
-      );
-      assert.equal(
-        step.with["private-key"],
-        "${{ secrets.RELEASER_GITHUB_PRIVATE_KEY }}",
-        `${jobLabel} token private key`,
-      );
+      assert.equal(step.with["client-id"], appClientId, `${jobLabel} token client id`);
+      assert.equal(step.with["private-key"], appPrivateKey, `${jobLabel} token private key`);
       assert.deepEqual(
         Object.keys(step.with).filter((input) => !input.startsWith("permission-")).sort(),
         ["client-id", "owner", "private-key", "repositories"],
@@ -272,6 +267,20 @@ test("keeps the GitHub App secrets in one scoped token step per writing job", ()
   }
 
   assert.deepEqual(stepsWithAppSecrets.sort(), [...expectedTokenSteps.keys()].sort());
+});
+
+test("reads the App client id from a variable and names the App's variable and key nowhere else", () => {
+  const names = readWorkflowSources().flatMap(([name, source]) => {
+    assert.doesNotMatch(source, /secrets\.RELEASER_GITHUB_CLIENT_ID/, `${name} reads the client id from a secret`);
+    return (source.match(/RELEASER_\w+/g) ?? []).map((match) => `${name}:${match}`);
+  });
+
+  assert.deepEqual(names.sort(), [
+    "distribute.yml:RELEASER_GITHUB_CLIENT_ID",
+    "distribute.yml:RELEASER_GITHUB_PRIVATE_KEY",
+    "release-please.yml:RELEASER_GITHUB_CLIENT_ID",
+    "release-please.yml:RELEASER_GITHUB_PRIVATE_KEY",
+  ]);
 });
 
 test("hands the release-please App token to release-please", () => {
