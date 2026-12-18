@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/shoootyou/stay-awake/compare/v1.2.2...v1.2.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **deps:** update every dependency and release with the personal release App ([d53ba8f](https://github.com/shoootyou/stay-awake/commit/d53ba8f84c59c3dbcb6d93764b8ed3abfc27627a))
+
 ## [1.2.2](https://github.com/shoootyou/stay-awake/compare/v1.2.1...v1.2.2) (2026-12-06)
 
 
