@@ -26,7 +26,7 @@ import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const read = (path) => readFileSync(new URL(path, `file://${root}/`), "utf8");
+const read = (path) => readFileSync(join(root, path), "utf8");
 
 const rawJobBlock = (workflow, name) => {
   const header = new RegExp(`^  ${name}:\\s*$`, "m");
@@ -164,7 +164,7 @@ test("keeps Linux packaging limited to deb without updater artifacts", () => {
 
 test("keeps the required Linux packages and executable installer in one repository-owned script", (t) => {
   const installer = read("scripts/install-linux-dependencies.sh");
-  const installerPath = new URL("scripts/install-linux-dependencies.sh", `file://${root}/`);
+  const installerPath = join(root, "scripts/install-linux-dependencies.sh");
 
   for (const packageName of [
     "build-essential",
@@ -192,6 +192,16 @@ test("keeps the required Linux packages and executable installer in one reposito
     if (/pathspec .* did not match any files/.test(details)) throw error;
     t.skip("cannot inspect tracked executable mode");
   }
+});
+
+test("documents the same apt packages, in the same order, as the shared installer", () => {
+  const installer = read("scripts/install-linux-dependencies.sh");
+  const scriptPackages = /^packages=\(\n([^)]*)\)/m.exec(installer)?.[1].split("\n").map((line) => line.trim()).filter(Boolean);
+  const command = /^sudo apt-get install -y (.+)$/m.exec(read("CONTRIBUTING.md"));
+
+  assert.ok(scriptPackages?.length > 0, "installer lists its packages");
+  assert.notEqual(command, null, "CONTRIBUTING.md shows the apt-get install command");
+  assert.deepEqual(command[1].split(" "), scriptPackages);
 });
 
 test("uses sudo only when the Linux dependency installer is not root", () => {
