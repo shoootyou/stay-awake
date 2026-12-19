@@ -27,6 +27,49 @@ pub(crate) fn show_settings_window(app: &tauri::AppHandle) {
     }
 }
 
+/// What reached the running app, as far as the Settings window is concerned. Tauri's
+/// `RunEvent::Reopen` cannot be built outside macOS, so the choice is made over this value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS run event handler builds Reopen and Other"
+    )
+)]
+enum Wakeup {
+    /// A second copy of the app was started and handed over to this one.
+    SecondInstance,
+    /// The Dock icon was clicked or the app was opened again from Finder.
+    Reopen,
+    /// Any other run event.
+    Other,
+}
+
+/// A second start and a Reopen bring Settings forward: the app has no other window to show.
+fn opens_settings(wakeup: Wakeup) -> bool {
+    matches!(wakeup, Wakeup::SecondInstance | Wakeup::Reopen)
+}
+
+#[cfg(target_os = "macos")]
+fn wakeup_of(event: &tauri::RunEvent) -> Wakeup {
+    match event {
+        tauri::RunEvent::Reopen { .. } => Wakeup::Reopen,
+        _ => Wakeup::Other,
+    }
+}
+
+/// Called on the thread of the single-instance plugin, which is not the main thread.
+pub(crate) fn on_second_instance(app: &tauri::AppHandle) {
+    log::info!("Another instance attempted to start -- opening Settings in the running one");
+    if opens_settings(Wakeup::SecondInstance) {
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || show_settings_window(&handle)) {
+            log::error!("Failed to open settings for the second instance: {}", e);
+        }
+    }
+}
+
 /// Show the About window with version and author information.
 pub(crate) fn show_about_window(app: &tauri::AppHandle) {
     use tauri::{WebviewUrl, WebviewWindowBuilder};
@@ -127,5 +170,28 @@ pub(crate) fn on_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
             }
         }
         _ => {}
+    }
+    if opens_settings(wakeup_of(event)) {
+        show_settings_window(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_instance_opens_settings() {
+        assert!(opens_settings(Wakeup::SecondInstance));
+    }
+
+    #[test]
+    fn a_macos_reopen_opens_settings() {
+        assert!(opens_settings(Wakeup::Reopen));
+    }
+
+    #[test]
+    fn any_other_run_event_leaves_settings_alone() {
+        assert!(!opens_settings(Wakeup::Other));
     }
 }
