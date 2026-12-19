@@ -316,14 +316,15 @@ on or off without opening the tray menu.
 
 ## Updates
 
+Stay Awake does not update itself. Updates come through Homebrew or a new download.
+
 **Homebrew install:** run `brew upgrade shoootyou/tap/stay-awake`.
 
-**Manual DMG install:** macOS releases publish signed update metadata. To update, install the
-new DMG.
+**Manual DMG install:** download the new `.dmg` from GitHub Releases and drag Stay Awake to
+your Applications folder, replacing the old copy.
 
-**Linux `.deb`:** Download each new `.deb` from GitHub Releases and install it with
-`sudo apt install ./<downloaded-file>.deb`. Linux `.deb` installs do not use the
-in-app updater.
+**Linux `.deb`:** download each new `.deb` from GitHub Releases and install it with
+`sudo apt install ./<downloaded-file>.deb`.
 
 ---
 

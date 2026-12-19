@@ -14,9 +14,10 @@ concurrency:
 permissions:
   contents: read
 
-# Required secrets in the "public" GitHub environment:
+# The two build jobs only build: they hold no write token and hand their files on as workflow
+# artifacts. The upload job attaches them to the release that Release Please already created.
 #
-# macOS code signing & notarization:
+# Required secrets in the "public" GitHub environment (macOS code signing & notarization):
 #   APPLE_CERTIFICATE            — Base64-encoded .p12 Developer ID Application certificate
 #   APPLE_CERTIFICATE_PASSWORD   — Password for the .p12 file
 #   APPLE_ID                     — Apple ID email for notarization
@@ -25,60 +26,22 @@ permissions:
 #
 # Required variables in the "public" GitHub environment:
 #   APPLE_SIGNING_IDENTITY       — e.g. "Developer ID Application: Your Name (TEAM_ID)"
-#
-# Updater signing:
-#   TAURI_SIGNING_PRIVATE_KEY          — Ed25519 private key for signing updater bundles
-#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — Password for the signing key
 
 jobs:
-  create-release:
-    name: Create release
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    outputs:
-      release-id: ${{ steps.release.outputs.release-id }}
-    steps:
-      - name: Find or create release
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag_name }}
-        run: |
-          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Invalid release tag: $TAG_NAME"
-            exit 1
-          fi
-
-          if release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG_NAME" --jq .id 2>&1); then
-            echo "Found release $release_id for $TAG_NAME"
-          elif [[ "$release_id" == *"HTTP 404"* ]]; then
-            release_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
-              -f "tag_name=$TAG_NAME" \
-              -f "name=Stay Awake $TAG_NAME" \
-              -F draft=false \
-              -F prerelease=false \
-              --jq .id)
-            echo "Created release $release_id for $TAG_NAME"
-          else
-            printf '%s\n' "$release_id" >&2
-            exit 1
-          fi
-
-          echo "release-id=$release_id" >> "$GITHUB_OUTPUT"
-
   build-macos:
     name: Build macOS
-    needs: create-release
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     environment: public
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.handover.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag_name }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -102,9 +65,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: release-cargo-macos-latest-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: release-cargo-macos-26-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            release-cargo-macos-latest-
+            release-cargo-macos-26-
 
       - name: Import Apple certificate
         env:
@@ -134,22 +97,45 @@ jobs:
           # Prepend new keychain to search list (don't replace existing ones)
           security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
 
-      - name: Build and upload release assets
+      # With no releaseId and no tagName the action only builds.
+      - name: Build and sign the bundles
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          releaseId: ${{ needs.create-release.outputs.release-id }}
-          tagName: ${{ inputs.tag_name }}
-          uploadUpdaterJson: true
           args: --verbose
+
+      # Tauri names the file with a space and GitHub's upload turns it into a dot, so it is staged
+      # under the name the release and the cask use.
+      - name: Stage the release file
+        id: stage
+        env:
+          TAG_NAME: ${{ inputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag"
+            exit 1
+          fi
+          version="${TAG_NAME#v}"
+          mkdir "$RUNNER_TEMP/stage"
+          cp "src-tauri/target/release/bundle/dmg/Stay Awake_${version}_aarch64.dmg" \
+            "$RUNNER_TEMP/stage/Stay.Awake_${version}_aarch64.dmg"
+          echo "file=$RUNNER_TEMP/stage/Stay.Awake_${version}_aarch64.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Hand over the release file
+        id: handover
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: ${{ steps.stage.outputs.file }}
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
       - name: Clean up keychain
         if: always()
@@ -159,18 +145,17 @@ jobs:
 
   build-linux:
     name: Build Linux
-    needs: create-release
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    continue-on-error: true
     permissions:
-      contents: write
+      contents: read
     outputs:
-      linux-build-failed: ${{ steps.tauri.outcome != 'success' }}
+      artifact-id: ${{ steps.handover.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag_name }}
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -201,40 +186,107 @@ jobs:
       - name: Install Linux dependencies
         run: scripts/install-linux-dependencies.sh
 
-      - name: Build and upload release assets
-        id: tauri
+      # With no releaseId and no tagName the action only builds.
+      - name: Build the bundles
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_LINUX_AYATANA_APPINDICATOR: true
         with:
-          releaseId: ${{ needs.create-release.outputs.release-id }}
-          tagName: ${{ inputs.tag_name }}
-          uploadUpdaterJson: false
           args: --verbose
 
-  report-linux:
-    name: Report Linux build
-    if: always()
-    needs: [build-linux]
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Summarize Linux build
+      - name: Stage the release file
+        id: stage
         env:
-          LINUX_FAILED: ${{ needs.build-linux.outputs.linux-build-failed }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TAG_NAME: ${{ inputs.tag_name }}
         run: |
-          if [[ "$LINUX_FAILED" == true ]]; then
-            echo "## Linux build failed" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux .deb build failed. The release and Homebrew distribution continued. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Linux .deb build failed. The release and Homebrew distribution continued. See $RUN_URL."
-          elif [[ -z "$LINUX_FAILED" ]]; then
-            echo "## Linux build did not report a result" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux build did not report a result. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Linux build did not report a result. See $RUN_URL."
-          else
-            echo "## Linux build" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux .deb build succeeded." >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag"
+            exit 1
           fi
+          version="${TAG_NAME#v}"
+          mkdir "$RUNNER_TEMP/stage"
+          cp "src-tauri/target/release/bundle/deb/Stay Awake_${version}_amd64.deb" \
+            "$RUNNER_TEMP/stage/Stay.Awake_${version}_amd64.deb"
+          echo "file=$RUNNER_TEMP/stage/Stay.Awake_${version}_amd64.deb" >> "$GITHUB_OUTPUT"
+
+      - name: Hand over the release file
+        id: handover
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: ${{ steps.stage.outputs.file }}
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  # Runs nothing the builds produced: it only checks names and attaches the files. It downloads
+  # each file by the id its own build job reported, so an artifact that another job overwrote
+  # under the same name has a new id and the download fails.
+  upload:
+    name: Upload release assets
+    needs: [build-macos, build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check the tag and the artifact ids
+        env:
+          TAG_NAME: ${{ inputs.tag_name }}
+          MACOS_ARTIFACT_ID: ${{ needs.build-macos.outputs.artifact-id }}
+          LINUX_ARTIFACT_ID: ${{ needs.build-linux.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag"
+            exit 1
+          fi
+          if [[ ! "$MACOS_ARTIFACT_ID" =~ ^[0-9]+$ || ! "$LINUX_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::A build job reported no artifact id"
+            exit 1
+          fi
+
+      - name: Download the macOS file
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-files/macos
+
+      - name: Download the Linux file
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-linux.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-files/linux
+
+      - name: Check the release files
+        env:
+          TAG_NAME: ${{ inputs.tag_name }}
+          FILES_DIR: ${{ runner.temp }}/release-files
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          check() {
+            found=$(find "$1" -mindepth 1 -printf '%P\n' | sort)
+            if [ "$found" != "$2" ]; then
+              echo "::error::The files of $1 are not exactly the expected one"
+              printf 'expected:\n%s\nfound:\n%s\n' "$2" "$found"
+              exit 1
+            fi
+          }
+          check "$FILES_DIR/macos" "Stay.Awake_${version}_aarch64.dmg"
+          check "$FILES_DIR/linux" "Stay.Awake_${version}_amd64.deb"
+
+      - name: Attach the files to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag_name }}
+          FILES_DIR: ${{ runner.temp }}/release-files
+        run: |
+          set -euo pipefail
+          version="${TAG_NAME#v}"
+          gh release upload "$TAG_NAME" \
+            "$FILES_DIR/macos/Stay.Awake_${version}_aarch64.dmg" \
+            "$FILES_DIR/linux/Stay.Awake_${version}_amd64.deb" \
+            --clobber --repo "$GITHUB_REPOSITORY"

@@ -185,7 +185,7 @@ impl AppConfig {
 #[cfg(desktop)]
 pub(crate) fn save_profile_edit(config: &mut AppConfig, name: &str) -> Result<(), String> {
     let name = name.trim().to_string();
-    if name.is_empty() || name.len() > 64 {
+    if name.is_empty() || name.chars().count() > 64 {
         return Err("Profile name must be 1–64 characters".to_owned());
     }
     if config.profiles.len() >= 50 && !config.profiles.iter().any(|p| p.name == name) {
@@ -702,9 +702,9 @@ mod tests {
 
     #[cfg(desktop)]
     #[test]
-    fn save_profile_rejects_names_outside_one_to_sixty_four_bytes() {
+    fn save_profile_rejects_names_outside_one_to_sixty_four_characters() {
         let message = "Profile name must be 1–64 characters";
-        for name in ["", "   ", &"a".repeat(65)] {
+        for name in ["", "   ", &"a".repeat(65), &"日".repeat(65)] {
             let mut config = AppConfig::default();
             assert_eq!(
                 save_profile_edit(&mut config, name),
@@ -716,8 +716,22 @@ mod tests {
 
         let mut config = AppConfig::default();
         assert_eq!(save_profile_edit(&mut config, &"a".repeat(64)), Ok(()));
-        assert_eq!(config.profiles[0].name.len(), 64);
+        assert_eq!(config.profiles[0].name.chars().count(), 64);
         assert_eq!(save_profile_edit(&mut config, "x"), Ok(()));
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn save_profile_counts_characters_not_bytes() {
+        let mut config = AppConfig::default();
+        let three_bytes = "日".repeat(22);
+        assert!(three_bytes.len() > 64);
+        assert_eq!(save_profile_edit(&mut config, &three_bytes), Ok(()));
+        assert_eq!(config.profiles[0].name, three_bytes);
+
+        let at_the_limit = "日".repeat(64);
+        assert_eq!(save_profile_edit(&mut config, &at_the_limit), Ok(()));
+        assert_eq!(config.profiles[1].name.chars().count(), 64);
     }
 
     #[cfg(desktop)]

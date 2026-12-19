@@ -10,7 +10,7 @@ permissions: {}
 jobs:
   release-please:
     name: Release Please
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: release
     # The App token does all the work, so the workflow token gets no scope.
     permissions: {}

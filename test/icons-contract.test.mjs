@@ -38,8 +38,7 @@ const settingsIcons = new Map([
   ["user-circle", "profile-label"],
 ]);
 const expectedCsp = "default-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; "
-  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost "
-  + "https://github.com https://api.github.com";
+  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost";
 
 const normalize = (value) => value.replaceAll(/\s+/g, " ").trim();
 const stripComments = (source, extension) => extension === ".html"

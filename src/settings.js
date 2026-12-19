@@ -21,9 +21,9 @@ const isMac = navigator.platform.toUpperCase().indexOf("MAC") >= 0;
 
 // Linux platform signal, resolved via a backend-sourced command rather than UA-sniffing.
 // `isMac` above is a `navigator.platform` heuristic kept only for hotkey-glyph rendering
-// (⌘ vs Ctrl) — it cannot reliably distinguish Linux from Windows across webview engines
-// (both fail the "MAC" substring test identically), so it is unsuitable for the
-// xdotool-specific accessibility copy below, which needs a genuine Linux/non-Linux split.
+// (⌘ vs Ctrl). `navigator.platform` is deprecated and webview engines may report it
+// differently, so a failed "MAC" test does not prove Linux and it is unsuitable for the
+// xdotool-specific accessibility copy below, which needs a genuine Linux/macOS split.
 let isLinux = false;
 
 // Resolve the real platform from the backend and, on Linux, swap the accessibility
@@ -310,7 +310,8 @@ async function grantAccessibility() {
 async function saveProfileAs() {
   const raw = prompt("Profile name:");
   if (!raw || !raw.trim()) return;
-  const name = raw.trim().replace(/[\/\\:*?"<>|.\x00]/g, "").substring(0, 64);
+  // Count code points like the backend does: substring() counts UTF-16 units and can split an emoji.
+  const name = Array.from(raw.trim().replace(/[\/\\:*?"<>|.\x00]/g, "")).slice(0, 64).join("");
   if (!name) return;
   try {
     await invoke("save_profile", { name });

@@ -571,13 +571,13 @@ mod mode_menu_label_tests {
 //   `fn accessibility_ok_key() -> &'static str` (thin `#[cfg(target_os = "linux")]` wrapper
 //     over `ok_key_for`)
 // Purpose: select the correct Fluent key id for the tray accessibility-warning menu item
-//   depending on target OS, so macOS/Windows keep their existing "Grant Accessibility"
+//   depending on target OS, so macOS keeps its existing "Grant Accessibility"
 //   semantic copy while Linux gets copy naming the real condition (missing `xdotool`).
 // Behavior:
 //   - `warn_key_for(true)` (Linux) returns `"tray-xdotool-missing"`.
-//   - `warn_key_for(false)` (macOS/Windows) returns `"tray-grant-accessibility"`.
+//   - `warn_key_for(false)` (macOS) returns `"tray-grant-accessibility"`.
 //   - `ok_key_for(true)` (Linux) returns `"tray-xdotool-ok"`.
-//   - `ok_key_for(false)` (macOS/Windows) returns `"tray-accessibility-ok"`.
+//   - `ok_key_for(false)` (macOS) returns `"tray-accessibility-ok"`.
 // Edge cases:
 //   - The pure `_for(bool)` functions carry the branch logic and are unit-tested
 //     unconditionally (no `#[cfg(target_os = ...)]` gate on the test module itself), per the

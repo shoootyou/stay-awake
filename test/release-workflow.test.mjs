@@ -3,25 +3,31 @@
  * @interface releaseWorkflowContracts(): void
  * @behavior
  *   - Keeps release metadata, release-please paths, and Linux packaging configuration aligned.
- *   - Requires the release workflow to create one release and build both platforms in parallel.
- *   - Requires the Linux failure report to read the action outcome rather than job result.
+ *   - Requires the release workflow to build both platforms in parallel with no write token, hand
+ *     their files on as artifacts and attach exactly two files to the release in one job.
+ *   - Requires a failed build to fail the release: no job tolerates a failure or runs after one.
  *   - Keeps CI builds independent of commitlint and pins CI/release Linux runners to Ubuntu 24.04.
  *   - Requires uncommented, SHA-pinned checkout and setup-node steps in the contract-tests job.
- *   - Requires pull request CI to run Clippy on macOS, compile-check Windows, and build unsigned bundles.
+ *   - Requires pull request CI to run Clippy on macOS and build unsigned bundles, and to have no Windows job.
  * @edge-cases
- *   - Release tags flow through environment variables, not shell-expanded workflow expressions.
- *   - Linux build failure remains observable despite job-level continue-on-error.
+ *   - Release tags, names and paths flow through environment variables, not shell-expanded
+ *     workflow expressions.
+ *   - The upload job runs nothing the builds produced, downloads each file by the artifact id its own
+ *     build job reported, and fails unless each directory holds exactly its expected file.
+ *   - No job of the release workflows continues on error or runs when a job it needs failed.
  * @see ../.github/workflows/release.yml
  */
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { parseDocument } from "yaml";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const read = (path) => readFileSync(new URL(path, `file://${root}/`), "utf8");
+const read = (path) => readFileSync(join(root, path), "utf8");
 
 const rawJobBlock = (workflow, name) => {
   const header = new RegExp(`^  ${name}:\\s*$`, "m");
@@ -100,8 +106,7 @@ const matrixOs = (job) => {
     .match(/^ {10}- ([\w.-]+)$/gm)?.map((line) => line.trim().slice(2)) ?? [];
 };
 
-// CI and release artifact builds use Ubuntu 24.04; macOS remains macos-latest for its Apple Silicon DMG.
-// The Windows compile check ships nothing, so it follows windows-latest.
+// Every runner is a fixed image: Ubuntu 24.04, and macOS 26 on arm64 for the Apple silicon DMG.
 const runnerLabels = (job) => {
   const match = /^ {4}runs-on:[ \t]*(.*)$/m.exec(job);
   assert.notEqual(match, null, "job must declare runs-on");
@@ -155,12 +160,12 @@ test("keeps Linux packaging limited to deb without updater artifacts", () => {
   const linux = JSON.parse(read("src-tauri/tauri.linux.conf.json"));
 
   assert.deepEqual(linux.bundle.targets, ["deb"]);
-  assert.equal(linux.bundle.createUpdaterArtifacts, false);
+  assert.equal("createUpdaterArtifacts" in linux.bundle, false);
 });
 
 test("keeps the required Linux packages and executable installer in one repository-owned script", (t) => {
   const installer = read("scripts/install-linux-dependencies.sh");
-  const installerPath = new URL("scripts/install-linux-dependencies.sh", `file://${root}/`);
+  const installerPath = join(root, "scripts/install-linux-dependencies.sh");
 
   for (const packageName of [
     "build-essential",
@@ -188,6 +193,16 @@ test("keeps the required Linux packages and executable installer in one reposito
     if (/pathspec .* did not match any files/.test(details)) throw error;
     t.skip("cannot inspect tracked executable mode");
   }
+});
+
+test("documents the same apt packages, in the same order, as the shared installer", () => {
+  const installer = read("scripts/install-linux-dependencies.sh");
+  const scriptPackages = /^packages=\(\n([^)]*)\)/m.exec(installer)?.[1].split("\n").map((line) => line.trim()).filter(Boolean);
+  const command = /^sudo apt-get install -y (.+)$/m.exec(read("CONTRIBUTING.md"));
+
+  assert.ok(scriptPackages?.length > 0, "installer lists its packages");
+  assert.notEqual(command, null, "CONTRIBUTING.md shows the apt-get install command");
+  assert.deepEqual(command[1].split(" "), scriptPackages);
 });
 
 test("uses sudo only when the Linux dependency installer is not root", () => {
@@ -222,20 +237,17 @@ test("keeps CI builds independent from commitlint while retaining commitlint as 
   assert.deepEqual(needsJobs(jobBlock(ci, "contract-tests")), []);
 });
 
-test("runs Clippy on macOS and compile-checks Windows without tests or bundles", () => {
+test("runs Clippy on macOS and builds nothing for Windows", () => {
   const ci = read(".github/workflows/ci.yml");
   const build = jobBlock(ci, "build");
-  const windows = jobBlock(ci, "windows-check");
 
-  assert.deepEqual(runnerLabels(build), ["macos-latest", "ubuntu-24.04"]);
+  assert.deepEqual(runnerLabels(build), ["macos-26", "ubuntu-24.04"]);
   assert.match(
     build,
     /if: runner\.os == 'macOS'\n {8}working-directory: src-tauri\n {8}run: cargo clippy --locked --all-targets -- -D warnings/,
   );
   assert.match(build, /^ {10}components: clippy$/m, "build job must install the clippy component");
-  assert.deepEqual(runnerLabels(windows), ["windows-latest"]);
-  assert.deepEqual(runBodies(windows), ["cargo check --locked --all-targets"]);
-  assert.doesNotMatch(windows, /cargo test|tauri build/);
+  assert.doesNotMatch(ci, /windows/i, "CI has no Windows job");
 });
 
 test("builds the release bundles on pull requests without any secret", () => {
@@ -243,14 +255,10 @@ test("builds the release bundles on pull requests without any secret", () => {
   const bundle = jobBlock(ci, "bundle");
   const runs = runBodies(bundle);
 
-  assert.deepEqual(runnerLabels(bundle), ["macos-latest", "ubuntu-24.04"]);
+  assert.deepEqual(runnerLabels(bundle), ["macos-26", "ubuntu-24.04"]);
   assert.deepEqual(needsJobs(bundle).sort(), ["cargo-audit", "lint-and-check"]);
-  assert.ok(
-    runs.includes(
-      `npx tauri build --ci --verbose --config '{"bundle":{"createUpdaterArtifacts":false}}'`,
-    ),
-    "bundle job must build with the updater artifacts turned off",
-  );
+  assert.ok(runs.includes("npx tauri build --ci --verbose"), "bundle job builds with the project's own config");
+  assert.doesNotMatch(bundle, /--config|createUpdaterArtifacts/, "no updater setting is left to override");
   assert.doesNotMatch(bundle, /secrets\.|vars\.|environment:|APPLE_|TAURI_SIGNING_PRIVATE_KEY/);
   assert.match(bundle, /TAURI_LINUX_AYATANA_APPINDICATOR: true/);
   assert.match(bundle, /scripts\/install-linux-dependencies\.sh/);
@@ -328,8 +336,8 @@ test("parses flow-style needs with trailing whitespace and comments", () => {
 
 test("resolves the expected number of runner labels in CI and release workflows", () => {
   for (const [path, expectedCount] of [
-    [".github/workflows/ci.yml", 9],
-    [".github/workflows/release.yml", 4],
+    [".github/workflows/ci.yml", 8],
+    [".github/workflows/release.yml", 3],
   ]) {
     const workflow = read(path);
     const jobs = [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):\s*$/gm)]
@@ -348,18 +356,27 @@ test("pins every Linux CI and release runner, including matrix Linux, to ubuntu-
     for (const name of jobs) {
       for (const label of runnerLabels(jobBlock(workflow, name))) {
         if (label.startsWith("ubuntu-")) assert.equal(label, "ubuntu-24.04", `${path} ${name}`);
-        if (label.startsWith("macos-")) assert.equal(label, "macos-latest", `${path} ${name}`);
-        if (label.startsWith("windows-")) assert.equal(label, "windows-latest", `${path} ${name}`);
+        if (label.startsWith("macos-")) assert.equal(label, "macos-26", `${path} ${name}`);
+        assert.doesNotMatch(label, /^windows-/, `${path} ${name} runs on Windows`);
       }
     }
-    assert.doesNotMatch(workflow, /ubuntu-latest/, `${path} must not use ubuntu-latest`);
+  }
+});
+
+test("uses no floating runner label in any workflow", () => {
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    const workflow = read(`.github/workflows/${name}`);
+    assert.doesNotMatch(workflow, /\b(?:macos|ubuntu|windows)-latest\b/, `${name} uses a floating runner label`);
+    for (const [, label] of workflow.matchAll(/^ {4}runs-on:[ \t]*(\S+)/gm)) {
+      assert.match(label, /^(?:ubuntu-24\.04|macos-26|\$\{\{)/, `${name} runner ${label}`);
+    }
   }
 });
 
 test("pins every external workflow action to a SHA with a version comment", () => {
   for (const [path, expectedExternalActions] of [
-    [".github/workflows/release.yml", 10],
-    [".github/workflows/ci.yml", 18],
+    [".github/workflows/release.yml", 14],
+    [".github/workflows/ci.yml", 16],
     [".github/workflows/distribute.yml", 1],
     [".github/workflows/release-please.yml", 2],
   ]) {
@@ -374,69 +391,175 @@ test("pins every external workflow action to a SHA with a version comment", () =
   }
 });
 
-test("creates or finds one release through an environment-provided tag and exposes its ID", () => {
-  const createRelease = jobBlock(read(".github/workflows/release.yml"), "create-release");
-  const runs = runBodies(createRelease);
+const releaseJobs = () => parseDocument(read(".github/workflows/release.yml")).toJS().jobs;
+const tagPattern = "^v?[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.-]+)?$";
+const uploadArtifact = /^actions\/upload-artifact@[0-9a-f]{40}$/;
+const downloadArtifact = /^actions\/download-artifact@[0-9a-f]{40}$/;
 
-  assert.match(createRelease, /contents: write/);
-  assert.match(createRelease, /release-id: \$\{\{ steps\.release\.outputs\.release-id \}\}/);
-  assert.match(createRelease, /TAG_NAME: \$\{\{ inputs\.tag_name \}\}/);
-  assert.equal(runs.length, 1);
-  assert.doesNotMatch(runs[0], /\$\{\{\s*inputs\.tag_name\s*\}\}/);
-  assert.doesNotMatch(createRelease, /gh api --method PATCH|gh release edit/);
+test("has no job that creates a release or parses an HTTP error", () => {
+  const release = read(".github/workflows/release.yml");
+
+  assert.deepEqual(Object.keys(releaseJobs()), ["build-macos", "build-linux", "upload"]);
+  assert.doesNotMatch(release, /create-release|release-id|releases\/tags|gh api|HTTP 404|releases"/);
 });
 
-test("builds macOS and Linux in parallel after release creation", () => {
+test("builds macOS and Linux in parallel, and uploads after both", () => {
   const release = read(".github/workflows/release.yml");
-  const macos = jobBlock(release, "build-macos");
-  const linux = jobBlock(release, "build-linux");
 
-  for (const job of [macos, linux]) {
-    assert.deepEqual(needsJobs(job), ["create-release"]);
+  for (const name of ["build-macos", "build-linux"]) {
+    assert.deepEqual(needsJobs(jobBlock(release, name)), [], `${name} waits for nothing`);
+  }
+  assert.deepEqual(needsJobs(jobBlock(release, "upload")), ["build-macos", "build-linux"]);
+  assert.doesNotMatch(jobBlock(release, "upload"), /^ {4}if:/m, "upload runs only when both builds succeeded");
+});
+
+test("builds with no write permission, no token and no release to write to", () => {
+  const release = read(".github/workflows/release.yml");
+  const jobs = releaseJobs();
+
+  for (const name of ["build-macos", "build-linux"]) {
+    const block = jobBlock(release, name);
+    assert.deepEqual(jobs[name].permissions, { contents: "read" }, `${name} permissions`);
+    assert.doesNotMatch(
+      block,
+      /releaseId|tagName|GITHUB_TOKEN|github\.token|RELEASER_|contents: write|gh release|gh api/,
+      `${name} holds nothing that could write to the release`,
+    );
+    const checkout = jobs[name].steps.find((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkout.with["persist-credentials"], false, `${name} leaves no token in .git`);
+    const action = jobs[name].steps.filter((step) => step.uses?.startsWith("tauri-apps/tauri-action@"));
+    assert.equal(action.length, 1, `${name} runs tauri-action once`);
+    assert.deepEqual(Object.keys(action[0].with), ["args"], `${name} only builds`);
   }
 });
 
-test("passes the created release ID and selected tag to both release builds", () => {
-  const release = read(".github/workflows/release.yml");
+test("stages each file under its release name and hands it on by exact artifact name", () => {
+  const jobs = releaseJobs();
 
-  for (const job of [jobBlock(release, "build-macos"), jobBlock(release, "build-linux")]) {
-    assert.match(job, /releaseId: \$\{\{ needs\.create-release\.outputs\.release-id \}\}/);
-    assert.match(job, /tagName: \$\{\{ inputs\.tag_name \}\}/);
+  for (const [name, artifact, file] of [
+    ["build-macos", "release-macos", "Stay.Awake_${version}_aarch64.dmg"],
+    ["build-linux", "release-linux", "Stay.Awake_${version}_amd64.deb"],
+  ]) {
+    const steps = jobs[name].steps;
+    const stage = steps.find((step) => step.id === "stage");
+    const handOver = steps.find((step) => uploadArtifact.test(step.uses ?? ""));
+
+    assert.ok(stage.run.includes(`"$RUNNER_TEMP/stage/${file}"`), `${name} stages ${file}`);
+    assert.ok(stage.run.includes(`echo "file=$RUNNER_TEMP/stage/${file}" >> "$GITHUB_OUTPUT"`), name);
+    assert.ok(stage.run.includes(tagPattern), `${name} checks the tag pattern`);
+    assert.deepEqual(stage.env, { TAG_NAME: "${{ inputs.tag_name }}" }, `${name} stage env`);
+    assert.doesNotMatch(stage.run, /\$\{\{/, `${name} stage script takes nothing but env`);
+    assert.ok(steps.indexOf(stage) < steps.indexOf(handOver), `${name} stages before it hands over`);
+    assert.deepEqual(handOver.with, {
+      name: artifact,
+      path: "${{ steps.stage.outputs.file }}",
+      "if-no-files-found": "error",
+      "retention-days": 3,
+      overwrite: true,
+    }, `${name} artifact`);
   }
 });
 
-test("keeps updater publishing and Apple signing exclusive to the public macOS build", () => {
+test("reports the id of each artifact as a job output of the build that made it", () => {
+  const jobs = releaseJobs();
+
+  for (const name of ["build-macos", "build-linux"]) {
+    assert.deepEqual(
+      jobs[name].outputs,
+      { "artifact-id": "${{ steps.handover.outputs.artifact-id }}" },
+      `${name} outputs`,
+    );
+    const handOver = jobs[name].steps.filter((step) => uploadArtifact.test(step.uses ?? ""));
+    assert.equal(handOver.length, 1, `${name} hands over one artifact`);
+    assert.equal(handOver[0].id, "handover", `${name} artifact step id`);
+  }
+});
+
+test("downloads each artifact by the id its own build job reported, into its own directory", () => {
+  const job = releaseJobs().upload;
+  const downloads = job.steps.filter((step) => downloadArtifact.test(step.uses ?? ""));
+
+  assert.deepEqual(downloads.map((step) => step.with), [
+    {
+      "artifact-ids": "${{ needs.build-macos.outputs.artifact-id }}",
+      path: "${{ runner.temp }}/release-files/macos",
+    },
+    {
+      "artifact-ids": "${{ needs.build-linux.outputs.artifact-id }}",
+      path: "${{ runner.temp }}/release-files/linux",
+    },
+  ], "one download per id, with no name, pattern or merge");
+  assert.deepEqual(job.steps[0].env, {
+    TAG_NAME: "${{ inputs.tag_name }}",
+    MACOS_ARTIFACT_ID: "${{ needs.build-macos.outputs.artifact-id }}",
+    LINUX_ARTIFACT_ID: "${{ needs.build-linux.outputs.artifact-id }}",
+  });
+  assert.ok(job.steps[0].run.includes('[[ ! "$MACOS_ARTIFACT_ID" =~ ^[0-9]+$ || ! "$LINUX_ARTIFACT_ID" =~ ^[0-9]+$ ]]'));
+  assert.ok(job.steps.indexOf(downloads[0]) > 0, "the ids are checked before anything is downloaded");
+});
+
+test("attaches exactly the two release files in a job with no checkout, environment or secret", () => {
+  const release = read(".github/workflows/release.yml");
+  const job = releaseJobs().upload;
+  const block = jobBlock(release, "upload");
+  const dmg = "Stay.Awake_${version}_aarch64.dmg";
+  const deb = "Stay.Awake_${version}_amd64.deb";
+
+  assert.deepEqual(job.permissions, { contents: "write" });
+  assert.equal(job.environment, undefined, "upload names no environment");
+  assert.doesNotMatch(block, /secrets\.|vars\.|APPLE_|RELEASER_|actions\/checkout|steps\./);
+  assert.deepEqual(
+    job.steps.filter((step) => step.uses).map((step) => step.uses.split("@")[0]),
+    ["actions/download-artifact", "actions/download-artifact"],
+    "upload uses two actions: the downloads",
+  );
+
+  const check = job.steps.find((step) => step.run?.includes("find "));
+  assert.ok(check.run.includes(`find "$1" -mindepth 1 -printf '%P\\n' | sort`), "found set");
+  assert.ok(check.run.includes('if [ "$found" != "$2" ]; then'), "any other set fails");
+  const lines = check.run.split("\n").map((line) => line.trim());
+  assert.ok(lines.includes(`check "$FILES_DIR/macos" "${dmg}"`), "the macOS directory holds the dmg alone");
+  assert.ok(lines.includes(`check "$FILES_DIR/linux" "${deb}"`), "the Linux directory holds the deb alone");
+  const attach = job.steps.find((step) => step.run?.includes("gh release upload"));
+  assert.ok(attach.run.includes('gh release upload "$TAG_NAME" \\\n'), "attaches to the tag");
+  assert.ok(attach.run.includes(`"$FILES_DIR/macos/${dmg}" \\\n`));
+  assert.ok(attach.run.includes(`"$FILES_DIR/linux/${deb}" \\\n`));
+  assert.ok(attach.run.includes('--clobber --repo "$GITHUB_REPOSITORY"'), "re-runs replace the files");
+  assert.deepEqual(Object.keys(attach.env).sort(), ["FILES_DIR", "GH_TOKEN", "TAG_NAME"]);
+  assert.equal(attach.env.GH_TOKEN, "${{ github.token }}");
+  assert.ok(job.steps[0].run.includes(tagPattern), "the tag is checked first");
+  for (const step of job.steps.filter((entry) => entry.run)) {
+    assert.doesNotMatch(step.run, /\$\{\{/, "tags, names, ids and paths reach the shell through env only");
+  }
+});
+
+test("keeps Apple signing exclusive to the public macOS build and publishes no updater file", () => {
   const release = read(".github/workflows/release.yml");
   const macos = jobBlock(release, "build-macos");
   const linux = jobBlock(release, "build-linux");
 
   assert.match(macos, /^ {4}environment: public$/m);
-  assert.match(macos, /uploadUpdaterJson: true/);
   assert.match(macos, /APPLE_/);
-  assert.match(macos, /TAURI_SIGNING_PRIVATE_KEY/);
-  assert.match(linux, /uploadUpdaterJson: false/);
-  assert.doesNotMatch(linux, /APPLE_|TAURI_SIGNING_PRIVATE_KEY/);
+  assert.doesNotMatch(linux, /APPLE_/);
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    assert.doesNotMatch(
+      read(`.github/workflows/${name}`),
+      /uploadUpdaterJson|TAURI_SIGNING|latest\.json|createUpdaterArtifacts/,
+      `${name} still names the updater`,
+    );
+  }
 });
 
-test("preserves the Linux action outcome when its nonblocking build fails", () => {
-  const linux = jobBlock(read(".github/workflows/release.yml"), "build-linux");
+test("fails the release when the Linux build fails", () => {
+  const release = read(".github/workflows/release.yml");
 
-  assert.match(linux, /^ {4}continue-on-error: true$/m);
-  assert.match(linux, /id: tauri\n {8}uses: tauri-apps\/tauri-action@[0-9a-f]{40}/);
-  assert.match(linux, /linux-build-failed: \$\{\{ steps\.tauri\.outcome != 'success' \}\}/);
-});
-
-test("reports Linux action failure without using a masked job result", () => {
-  const report = jobBlock(read(".github/workflows/release.yml"), "report-linux");
-  const runs = runBodies(report);
-
-  assert.match(report, /^ {4}if: always\(\)$/m);
-  assert.match(report, /^ {4}needs: \[build-linux\]$/m);
-  assert.match(report, /^ {4}permissions: \{\}$/m);
-  assert.match(report, /needs\.build-linux\.outputs\.linux-build-failed/);
-  assert.doesNotMatch(report, /needs\.build-linux\.result/);
-  assert.equal(runs.length, 1);
-  assert.doesNotMatch(runs[0], /\$\{\{/);
+  assert.doesNotMatch(release, /^ +report-linux:/m, "no job reports a tolerated Linux failure");
+  assert.doesNotMatch(release, /linux-build-failed/, "no output carries a tolerated Linux failure");
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    const workflow = withoutYamlComments(read(`.github/workflows/${name}`));
+    assert.doesNotMatch(workflow, /continue-on-error/, `${name} tolerates a failed job or step`);
+    assert.doesNotMatch(workflow, /^ {4}if:.*(?:always|failure|cancelled)\(\)/m, `${name} runs a job after a failure`);
+  }
 });
 
 test("keeps the release build and distribution workflow chain intact", () => {

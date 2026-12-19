@@ -19,7 +19,6 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "7"
@@ -36,15 +35,6 @@ core-foundation = "0.10"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSProcessInfo"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSRunningApplication", "NSMenu"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.101", features = [
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_Power",
-    "Win32_System_Threading",
-    "Win32_Foundation",
-] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }

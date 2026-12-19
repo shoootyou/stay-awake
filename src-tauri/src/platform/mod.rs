@@ -3,11 +3,11 @@
 //! Provides cross-platform traits for mouse control, power management,
 //! and permission checking, with platform-specific implementations.
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("Stay Awake supports macOS and Linux only; build for a macOS or Linux target.");
+
 #[cfg(target_os = "macos")]
 pub mod macos;
-
-#[cfg(target_os = "windows")]
-pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
@@ -57,11 +57,6 @@ pub fn create_mouse_driver() -> Box<dyn MouseDriver> {
         Box::new(macos::MacMouseDriver)
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        Box::new(windows::WinMouseDriver)
-    }
-
     #[cfg(target_os = "linux")]
     {
         Box::new(linux::LinuxMouseDriver)
@@ -75,11 +70,6 @@ pub fn create_power_inhibitor() -> Box<dyn PowerInhibitor> {
         Box::new(macos::MacPowerInhibitor::new())
     }
 
-    #[cfg(target_os = "windows")]
-    {
-        Box::new(windows::WinPowerInhibitor::new())
-    }
-
     #[cfg(target_os = "linux")]
     {
         Box::new(linux::LinuxPowerInhibitor::new())
@@ -91,11 +81,6 @@ pub fn create_permission_checker() -> Box<dyn PermissionChecker> {
     #[cfg(target_os = "macos")]
     {
         Box::new(macos::MacPermissionChecker)
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        Box::new(windows::WinPermissionChecker)
     }
 
     #[cfg(target_os = "linux")]

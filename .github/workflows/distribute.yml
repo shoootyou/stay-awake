@@ -18,7 +18,7 @@ concurrency:
 jobs:
   update-homebrew:
     name: Update Homebrew Cask
-    runs-on: macos-latest
+    runs-on: macos-26
     environment: release
     steps:
       - name: Extract version
@@ -63,6 +63,8 @@ jobs:
             desc "Keep your computer awake and active"
             homepage "https://shoootyou.dev/projects/stay-awake/"
 
+            depends_on arch: :arm64
+
             app "Stay Awake.app"
 
             zap trash: [
@@ -90,10 +92,13 @@ jobs:
           GH_TOKEN: ${{ steps.tap-token.outputs.token }}
           VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
+          set -euo pipefail
           file=repos/shoootyou/homebrew-tap/contents/Casks/stay-awake.rb
           rendered="$RUNNER_TEMP/stay-awake.rb"
-          # An update needs the sha of the file it replaces; the first release has none.
-          sha=$(gh api "$file?ref=main" --jq .sha 2>/dev/null) || sha=
+          # An update needs the sha of the file it replaces. Listing the directory makes a missing
+          # file an empty answer, so any failure of the call stops the job with its own message.
+          sha=$(gh api "repos/shoootyou/homebrew-tap/contents/Casks?ref=main" \
+            --jq '.[] | select(.name == "stay-awake.rb") | .sha')
           # The sha of a file is the git hash of its content, so an equal hash means no change.
           if [ -n "$sha" ] && [ "$sha" = "$(git hash-object "$rendered")" ]; then
             echo "No changes to commit"

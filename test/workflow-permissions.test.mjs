@@ -7,6 +7,7 @@
  *   - Rejects unknown workflows and jobs, including jobs with extra read scopes.
  *   - Allows only Release Please to call the release workflow and release only by workflow_call.
  *   - Confines signing secrets to release and gives each job only its documented environment.
+ *   - Passes every secret from Release Please to the two workflows it calls, and from no other job.
  *   - Confines the GitHub App variable (client id) and secret (key) to one token step in each of
  *     the two jobs that write to a repository, scoped to one repository and the permissions the
  *     job needs, and rejects a client id read from a secret.
@@ -41,16 +42,14 @@ const expectedJobPermissions = new Map([
   ["ci.yml:lint-and-check", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:cargo-audit", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:build", { declaration: "inherit", permissions: { contents: "read" } }],
-  ["ci.yml:windows-check", { declaration: "inherit", permissions: { contents: "read" } }],
   ["ci.yml:bundle", { declaration: "inherit", permissions: { contents: "read" } }],
   ["distribute.yml:update-homebrew", { declaration: "inherit", permissions: { contents: "read" } }],
   ["release-please.yml:release-please", { declaration: "explicit", permissions: {} }],
   ["release-please.yml:build", { declaration: "explicit", permissions: { contents: "write" } }],
   ["release-please.yml:distribute", { declaration: "explicit", permissions: { contents: "read" } }],
-  ["release.yml:create-release", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:build-macos", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:build-linux", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:report-linux", { declaration: "explicit", permissions: {} }],
+  ["release.yml:build-macos", { declaration: "explicit", permissions: { contents: "read" } }],
+  ["release.yml:build-linux", { declaration: "explicit", permissions: { contents: "read" } }],
+  ["release.yml:upload", { declaration: "explicit", permissions: { contents: "write" } }],
 ]);
 
 const readWorkflows = () => new Map(readdirSync(workflowsDirectory)
@@ -176,7 +175,7 @@ test("confines signing secrets and the environments to the jobs that need them",
   const workflows = readWorkflows();
   const release = workflows.get("release.yml");
   const signingNames = [...new Set(
-    JSON.stringify(release).match(/(?:APPLE_[A-Z_]+|TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?)/g) ?? [],
+    JSON.stringify(release).match(/APPLE_[A-Z_]+/g) ?? [],
   )];
   assert.ok(signingNames.length > 0, "release workflow must name its signing secrets");
 
@@ -208,6 +207,18 @@ test("confines signing secrets and the environments to the jobs that need them",
   }
 });
 
+test("names the Apple signing secrets only in the steps of the macOS build job", () => {
+  const jobs = readWorkflows().get("release.yml").jobs;
+
+  for (const [jobName, job] of Object.entries(jobs)) {
+    const outsideSteps = JSON.stringify({ ...job, steps: undefined });
+    assert.doesNotMatch(outsideSteps, /APPLE_/, `release.yml job ${jobName} names a signing secret outside its steps`);
+    const naming = job.steps.filter((step) => /APPLE_/.test(JSON.stringify(step)));
+    if (jobName !== "build-macos") assert.deepEqual(naming, [], `release.yml job ${jobName} names a signing secret`);
+  }
+  assert.ok(jobs["build-macos"].steps.some((step) => /APPLE_/.test(JSON.stringify(step))));
+});
+
 test("runs release please only for main pushes and forwards its created release tag", () => {
   const releasePlease = readWorkflows().get("release-please.yml");
   const tagName = "${{ needs.release-please.outputs.tag_name }}";
@@ -224,6 +235,24 @@ test("runs release please only for main pushes and forwards its created release 
   );
   assert.equal(releasePlease.jobs.distribute.if, releaseCreated, "distribution release-created guard");
   assert.equal(releasePlease.jobs.distribute.with.tag_name, tagName, "distribution tag source");
+});
+
+test("passes the secrets to the two called workflows by inheritance and nowhere else", () => {
+  const workflows = readWorkflows();
+  const passing = [...workflows].flatMap(([name, workflow]) => Object.entries(workflow.jobs)
+    .filter(([, job]) => Object.hasOwn(job, "secrets"))
+    .map(([jobName, job]) => [`${name}:${jobName}`, job.secrets]));
+
+  assert.deepEqual(passing, [
+    ["release-please.yml:build", "inherit"],
+    ["release-please.yml:distribute", "inherit"],
+  ], "only the two calls pass secrets, and they pass them all");
+  for (const [name, workflow] of workflows) {
+    const triggers = Object.hasOwn(workflow, "on") ? workflow.on : workflow.true;
+    assert.equal(triggers?.workflow_call?.secrets, undefined, `${name} declares no secret map`);
+  }
+  const jobs = workflows.get("release-please.yml").jobs;
+  assert.deepEqual(Object.keys(jobs).filter((name) => jobs[name].uses), ["build", "distribute"]);
 });
 
 test("keeps the GitHub App variable and key in one scoped token step per writing job", () => {
@@ -312,7 +341,13 @@ test("writes the cask through the contents API with the tap token and no checkou
   assert.match(write.run, /repos\/shoootyou\/homebrew-tap\/contents\/Casks\/stay-awake\.rb/);
   assert.match(write.run, /-f branch=main/);
   assert.match(write.run, /\$\{sha:\+-f sha="\$sha"\}/, "an update sends the sha it replaces");
-  assert.match(write.run, /\|\| sha=\n/, "a failed lookup must not leave its body in sha");
+  assert.match(write.run, /^ *set -euo pipefail$/m, "a failed lookup stops the job");
+  assert.match(
+    write.run,
+    /sha=\$\(gh api "repos\/shoootyou\/homebrew-tap\/contents\/Casks\?ref=main" \\\n\s+--jq '\.\[\] \| select\(\.name == "stay-awake\.rb"\) \| \.sha'\)/,
+    "the sha comes from the directory listing, so only a missing file gives an empty answer",
+  );
+  assert.doesNotMatch(write.run, /2>\s*\/dev\/null|\|\|\s*sha=|--jq \.sha/, "the lookup hides no error");
   assert.match(write.run, /git hash-object/, "an unchanged cask skips the write");
   for (const step of job.steps) {
     const source = JSON.stringify(step);

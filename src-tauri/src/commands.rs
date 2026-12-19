@@ -327,9 +327,9 @@ pub(crate) fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-/// Return the compile-time target OS (`"linux"`, `"macos"`, `"windows"`) so the frontend can
+/// Return the compile-time target OS (`"linux"` or `"macos"`) so the frontend can
 /// branch on platform without relying on `navigator.platform` UA-sniffing, which is
-/// deprecated and does not reliably distinguish Linux from Windows across webview engines.
+/// deprecated and does not reliably identify the platform across webview engines.
 /// Mirrors the `get_networkmanager_status` precedent of surfacing platform facts via a
 /// backend-sourced command rather than frontend detection.
 #[tauri::command]

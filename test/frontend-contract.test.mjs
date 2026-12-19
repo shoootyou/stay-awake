@@ -61,8 +61,7 @@ const expectedCommands = [
 ];
 const expectedResources = ["about.css", "app-icon.png", "settings.css"];
 const expectedCsp = "default-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; "
-  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost "
-  + "https://github.com https://api.github.com";
+  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost";
 
 const sorted = (values) => [...values].sort();
 const attributeValues = (source, attribute) => [...source.matchAll(
@@ -367,7 +366,7 @@ test("strips JavaScript comments without losing later frontend contracts", () =>
   assert.match(settingsJs, /^\s*\/\//m, "settings.js has a full-line comment to strip");
   assert.doesNotMatch(uncommentedSettingsJs, /^\s*\/\//m,
     "settings.js retains no full-line comments");
-  for (const anchor of ["substring(0, 64)", "removeBtn", "invoke("]) {
+  for (const anchor of ["slice(0, 64)", "removeBtn", "invoke("]) {
     assert.ok(uncommentedSettingsJs.includes(anchor), `settings.js loses ${anchor} after comment stripping`);
   }
   const cases = [

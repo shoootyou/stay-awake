@@ -60,10 +60,9 @@ pub fn run() {
             commands::request_location_permission,
             commands::get_networkmanager_status,
         ])
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
-            log::info!("Another instance attempted to start -- focusing existing instance");
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            app_windows::on_second_instance(app);
         }))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
         .setup(startup::setup)
         .build(tauri::generate_context!())

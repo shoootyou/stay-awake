@@ -74,7 +74,7 @@ pub(crate) fn on_menu_event(
                 }
             }
             // Re-check — on Linux this is the sole action; on
-            // macOS/Windows it re-checks after the user (potentially)
+            // macOS it re-checks after the user (potentially)
             // grants access via the OS dialog opened above.
             if perm_checker.check_accessibility() {
                 let _ = accessibility_item.set_text(accessibility_ok_text);
