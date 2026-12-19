@@ -179,12 +179,11 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      # Same bundles as release.yml, without signing, notarization or updater artifacts.
-      # The updater key is a release secret, so createUpdaterArtifacts is turned off here.
+      # Same bundles as release.yml, without signing or notarization.
       - name: Build unsigned bundles
         env:
           TAURI_LINUX_AYATANA_APPINDICATOR: true
-        run: npx tauri build --ci --verbose --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: npx tauri build --ci --verbose
 
       - name: Check the bundles exist
         working-directory: src-tauri/target/release/bundle

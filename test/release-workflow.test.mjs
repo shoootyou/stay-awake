@@ -241,12 +241,8 @@ test("builds the release bundles on pull requests without any secret", () => {
 
   assert.deepEqual(runnerLabels(bundle), ["macos-latest", "ubuntu-24.04"]);
   assert.deepEqual(needsJobs(bundle).sort(), ["cargo-audit", "lint-and-check"]);
-  assert.ok(
-    runs.includes(
-      `npx tauri build --ci --verbose --config '{"bundle":{"createUpdaterArtifacts":false}}'`,
-    ),
-    "bundle job must build with the updater artifacts turned off",
-  );
+  assert.ok(runs.includes("npx tauri build --ci --verbose"), "bundle job builds with the project's own config");
+  assert.doesNotMatch(bundle, /--config|createUpdaterArtifacts/, "no updater setting is left to override");
   assert.doesNotMatch(bundle, /secrets\.|vars\.|environment:|APPLE_|TAURI_SIGNING_PRIVATE_KEY/);
   assert.match(bundle, /TAURI_LINUX_AYATANA_APPINDICATOR: true/);
   assert.match(bundle, /scripts\/install-linux-dependencies\.sh/);
