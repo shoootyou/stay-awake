@@ -4,13 +4,13 @@
  * @behavior
  *   - Keeps release metadata, release-please paths, and Linux packaging configuration aligned.
  *   - Requires the release workflow to create one release and build both platforms in parallel.
- *   - Requires the Linux failure report to read the action outcome rather than job result.
+ *   - Requires a failed build to fail the release: no job tolerates a failure or runs after one.
  *   - Keeps CI builds independent of commitlint and pins CI/release Linux runners to Ubuntu 24.04.
  *   - Requires uncommented, SHA-pinned checkout and setup-node steps in the contract-tests job.
  *   - Requires pull request CI to run Clippy on macOS and build unsigned bundles, and to have no Windows job.
  * @edge-cases
  *   - Release tags flow through environment variables, not shell-expanded workflow expressions.
- *   - Linux build failure remains observable despite job-level continue-on-error.
+ *   - No job of the release workflows continues on error or runs when a job it needs failed.
  * @see ../.github/workflows/release.yml
  */
 
@@ -322,7 +322,7 @@ test("parses flow-style needs with trailing whitespace and comments", () => {
 test("resolves the expected number of runner labels in CI and release workflows", () => {
   for (const [path, expectedCount] of [
     [".github/workflows/ci.yml", 8],
-    [".github/workflows/release.yml", 4],
+    [".github/workflows/release.yml", 3],
   ]) {
     const workflow = read(path);
     const jobs = [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):\s*$/gm)]
@@ -420,25 +420,16 @@ test("keeps updater publishing and Apple signing exclusive to the public macOS b
   assert.doesNotMatch(linux, /APPLE_|TAURI_SIGNING_PRIVATE_KEY/);
 });
 
-test("preserves the Linux action outcome when its nonblocking build fails", () => {
-  const linux = jobBlock(read(".github/workflows/release.yml"), "build-linux");
+test("fails the release when the Linux build fails", () => {
+  const release = read(".github/workflows/release.yml");
 
-  assert.match(linux, /^ {4}continue-on-error: true$/m);
-  assert.match(linux, /id: tauri\n {8}uses: tauri-apps\/tauri-action@[0-9a-f]{40}/);
-  assert.match(linux, /linux-build-failed: \$\{\{ steps\.tauri\.outcome != 'success' \}\}/);
-});
-
-test("reports Linux action failure without using a masked job result", () => {
-  const report = jobBlock(read(".github/workflows/release.yml"), "report-linux");
-  const runs = runBodies(report);
-
-  assert.match(report, /^ {4}if: always\(\)$/m);
-  assert.match(report, /^ {4}needs: \[build-linux\]$/m);
-  assert.match(report, /^ {4}permissions: \{\}$/m);
-  assert.match(report, /needs\.build-linux\.outputs\.linux-build-failed/);
-  assert.doesNotMatch(report, /needs\.build-linux\.result/);
-  assert.equal(runs.length, 1);
-  assert.doesNotMatch(runs[0], /\$\{\{/);
+  assert.doesNotMatch(release, /^ +report-linux:/m, "no job reports a tolerated Linux failure");
+  assert.doesNotMatch(release, /linux-build-failed/, "no output carries a tolerated Linux failure");
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    const workflow = withoutYamlComments(read(`.github/workflows/${name}`));
+    assert.doesNotMatch(workflow, /continue-on-error/, `${name} tolerates a failed job or step`);
+    assert.doesNotMatch(workflow, /^ {4}if:.*(?:always|failure|cancelled)\(\)/m, `${name} runs a job after a failure`);
+  }
 });
 
 test("keeps the release build and distribution workflow chain intact", () => {

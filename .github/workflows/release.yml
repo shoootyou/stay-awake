@@ -162,11 +162,8 @@ jobs:
     needs: create-release
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    continue-on-error: true
     permissions:
       contents: write
-    outputs:
-      linux-build-failed: ${{ steps.tauri.outcome != 'success' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -202,7 +199,6 @@ jobs:
         run: scripts/install-linux-dependencies.sh
 
       - name: Build and upload release assets
-        id: tauri
         uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
         # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
@@ -213,28 +209,3 @@ jobs:
           tagName: ${{ inputs.tag_name }}
           uploadUpdaterJson: false
           args: --verbose
-
-  report-linux:
-    name: Report Linux build
-    if: always()
-    needs: [build-linux]
-    runs-on: ubuntu-24.04
-    permissions: {}
-    steps:
-      - name: Summarize Linux build
-        env:
-          LINUX_FAILED: ${{ needs.build-linux.outputs.linux-build-failed }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [[ "$LINUX_FAILED" == true ]]; then
-            echo "## Linux build failed" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux .deb build failed. The release and Homebrew distribution continued. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Linux .deb build failed. The release and Homebrew distribution continued. See $RUN_URL."
-          elif [[ -z "$LINUX_FAILED" ]]; then
-            echo "## Linux build did not report a result" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux build did not report a result. See $RUN_URL." >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning::Linux build did not report a result. See $RUN_URL."
-          else
-            echo "## Linux build" >> "$GITHUB_STEP_SUMMARY"
-            echo "Linux .deb build succeeded." >> "$GITHUB_STEP_SUMMARY"
-          fi

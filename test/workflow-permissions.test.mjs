@@ -49,7 +49,6 @@ const expectedJobPermissions = new Map([
   ["release.yml:create-release", { declaration: "explicit", permissions: { contents: "write" } }],
   ["release.yml:build-macos", { declaration: "explicit", permissions: { contents: "write" } }],
   ["release.yml:build-linux", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:report-linux", { declaration: "explicit", permissions: {} }],
 ]);
 
 const readWorkflows = () => new Map(readdirSync(workflowsDirectory)
