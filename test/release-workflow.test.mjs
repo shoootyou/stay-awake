@@ -12,7 +12,8 @@
  * @edge-cases
  *   - Release tags, names and paths flow through environment variables, not shell-expanded
  *     workflow expressions.
- *   - The upload job runs nothing the builds produced and fails unless the files are the expected two.
+ *   - The upload job runs nothing the builds produced, downloads each file by the artifact id its own
+ *     build job reported, and fails unless each directory holds exactly its expected file.
  *   - No job of the release workflows continues on error or runs when a job it needs failed.
  * @see ../.github/workflows/release.yml
  */
@@ -374,7 +375,7 @@ test("uses no floating runner label in any workflow", () => {
 
 test("pins every external workflow action to a SHA with a version comment", () => {
   for (const [path, expectedExternalActions] of [
-    [".github/workflows/release.yml", 13],
+    [".github/workflows/release.yml", 14],
     [".github/workflows/ci.yml", 16],
     [".github/workflows/distribute.yml", 1],
     [".github/workflows/release-please.yml", 2],
@@ -459,40 +460,76 @@ test("stages each file under its release name and hands it on by exact artifact 
   }
 });
 
+test("reports the id of each artifact as a job output of the build that made it", () => {
+  const jobs = releaseJobs();
+
+  for (const name of ["build-macos", "build-linux"]) {
+    assert.deepEqual(
+      jobs[name].outputs,
+      { "artifact-id": "${{ steps.handover.outputs.artifact-id }}" },
+      `${name} outputs`,
+    );
+    const handOver = jobs[name].steps.filter((step) => uploadArtifact.test(step.uses ?? ""));
+    assert.equal(handOver.length, 1, `${name} hands over one artifact`);
+    assert.equal(handOver[0].id, "handover", `${name} artifact step id`);
+  }
+});
+
+test("downloads each artifact by the id its own build job reported, into its own directory", () => {
+  const job = releaseJobs().upload;
+  const downloads = job.steps.filter((step) => downloadArtifact.test(step.uses ?? ""));
+
+  assert.deepEqual(downloads.map((step) => step.with), [
+    {
+      "artifact-ids": "${{ needs.build-macos.outputs.artifact-id }}",
+      path: "${{ runner.temp }}/release-files/macos",
+    },
+    {
+      "artifact-ids": "${{ needs.build-linux.outputs.artifact-id }}",
+      path: "${{ runner.temp }}/release-files/linux",
+    },
+  ], "one download per id, with no name, pattern or merge");
+  assert.deepEqual(job.steps[0].env, {
+    TAG_NAME: "${{ inputs.tag_name }}",
+    MACOS_ARTIFACT_ID: "${{ needs.build-macos.outputs.artifact-id }}",
+    LINUX_ARTIFACT_ID: "${{ needs.build-linux.outputs.artifact-id }}",
+  });
+  assert.ok(job.steps[0].run.includes('[[ ! "$MACOS_ARTIFACT_ID" =~ ^[0-9]+$ || ! "$LINUX_ARTIFACT_ID" =~ ^[0-9]+$ ]]'));
+  assert.ok(job.steps.indexOf(downloads[0]) > 0, "the ids are checked before anything is downloaded");
+});
+
 test("attaches exactly the two release files in a job with no checkout, environment or secret", () => {
   const release = read(".github/workflows/release.yml");
   const job = releaseJobs().upload;
   const block = jobBlock(release, "upload");
-  const names = ["Stay.Awake_${version}_aarch64.dmg", "Stay.Awake_${version}_amd64.deb"];
+  const dmg = "Stay.Awake_${version}_aarch64.dmg";
+  const deb = "Stay.Awake_${version}_amd64.deb";
 
   assert.deepEqual(job.permissions, { contents: "write" });
   assert.equal(job.environment, undefined, "upload names no environment");
-  assert.doesNotMatch(block, /secrets\.|vars\.|APPLE_|RELEASER_|actions\/checkout|steps\.(?!stage)/);
+  assert.doesNotMatch(block, /secrets\.|vars\.|APPLE_|RELEASER_|actions\/checkout|steps\./);
   assert.deepEqual(
     job.steps.filter((step) => step.uses).map((step) => step.uses.split("@")[0]),
-    ["actions/download-artifact"],
-    "upload uses one action: the download",
+    ["actions/download-artifact", "actions/download-artifact"],
+    "upload uses two actions: the downloads",
   );
-  const download = job.steps.find((step) => downloadArtifact.test(step.uses ?? ""));
-  assert.deepEqual(download.with, {
-    pattern: "release-*",
-    "merge-multiple": true,
-    path: "${{ runner.temp }}/release-files",
-  });
 
   const check = job.steps.find((step) => step.run?.includes("find "));
-  assert.ok(check.run.includes(`printf '%s\\n' "${names[0]}" "${names[1]}" | sort`), "expected set");
-  assert.ok(check.run.includes(`find "$FILES_DIR" -mindepth 1 -printf '%P\\n' | sort`), "found set");
-  assert.ok(check.run.includes('if [ "$found" != "$expected" ]; then'), "any other set fails");
+  assert.ok(check.run.includes(`find "$1" -mindepth 1 -printf '%P\\n' | sort`), "found set");
+  assert.ok(check.run.includes('if [ "$found" != "$2" ]; then'), "any other set fails");
+  const lines = check.run.split("\n").map((line) => line.trim());
+  assert.ok(lines.includes(`check "$FILES_DIR/macos" "${dmg}"`), "the macOS directory holds the dmg alone");
+  assert.ok(lines.includes(`check "$FILES_DIR/linux" "${deb}"`), "the Linux directory holds the deb alone");
   const attach = job.steps.find((step) => step.run?.includes("gh release upload"));
   assert.ok(attach.run.includes('gh release upload "$TAG_NAME" \\\n'), "attaches to the tag");
-  assert.ok(attach.run.includes(`"${names[0]}" \\\n`) && attach.run.includes(`"${names[1]}" \\\n`));
+  assert.ok(attach.run.includes(`"$FILES_DIR/macos/${dmg}" \\\n`));
+  assert.ok(attach.run.includes(`"$FILES_DIR/linux/${deb}" \\\n`));
   assert.ok(attach.run.includes('--clobber --repo "$GITHUB_REPOSITORY"'), "re-runs replace the files");
   assert.deepEqual(Object.keys(attach.env).sort(), ["FILES_DIR", "GH_TOKEN", "TAG_NAME"]);
   assert.equal(attach.env.GH_TOKEN, "${{ github.token }}");
   assert.ok(job.steps[0].run.includes(tagPattern), "the tag is checked first");
   for (const step of job.steps.filter((entry) => entry.run)) {
-    assert.doesNotMatch(step.run, /\$\{\{/, "tags, names and paths reach the shell through env only");
+    assert.doesNotMatch(step.run, /\$\{\{/, "tags, names, ids and paths reach the shell through env only");
   }
 });
 
