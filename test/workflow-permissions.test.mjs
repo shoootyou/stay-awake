@@ -46,9 +46,9 @@ const expectedJobPermissions = new Map([
   ["release-please.yml:release-please", { declaration: "explicit", permissions: {} }],
   ["release-please.yml:build", { declaration: "explicit", permissions: { contents: "write" } }],
   ["release-please.yml:distribute", { declaration: "explicit", permissions: { contents: "read" } }],
-  ["release.yml:create-release", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:build-macos", { declaration: "explicit", permissions: { contents: "write" } }],
-  ["release.yml:build-linux", { declaration: "explicit", permissions: { contents: "write" } }],
+  ["release.yml:build-macos", { declaration: "explicit", permissions: { contents: "read" } }],
+  ["release.yml:build-linux", { declaration: "explicit", permissions: { contents: "read" } }],
+  ["release.yml:upload", { declaration: "explicit", permissions: { contents: "write" } }],
 ]);
 
 const readWorkflows = () => new Map(readdirSync(workflowsDirectory)
@@ -204,6 +204,18 @@ test("confines signing secrets and the environments to the jobs that need them",
       }
     }
   }
+});
+
+test("names the Apple signing secrets only in the steps of the macOS build job", () => {
+  const jobs = readWorkflows().get("release.yml").jobs;
+
+  for (const [jobName, job] of Object.entries(jobs)) {
+    const outsideSteps = JSON.stringify({ ...job, steps: undefined });
+    assert.doesNotMatch(outsideSteps, /APPLE_/, `release.yml job ${jobName} names a signing secret outside its steps`);
+    const naming = job.steps.filter((step) => /APPLE_/.test(JSON.stringify(step)));
+    if (jobName !== "build-macos") assert.deepEqual(naming, [], `release.yml job ${jobName} names a signing secret`);
+  }
+  assert.ok(jobs["build-macos"].steps.some((step) => /APPLE_/.test(JSON.stringify(step))));
 });
 
 test("runs release please only for main pushes and forwards its created release tag", () => {
