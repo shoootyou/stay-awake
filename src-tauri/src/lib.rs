@@ -63,7 +63,6 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             app_windows::on_second_instance(app);
         }))
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_shell::init())
         .setup(startup::setup)
         .build(tauri::generate_context!())

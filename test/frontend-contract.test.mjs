@@ -61,8 +61,7 @@ const expectedCommands = [
 ];
 const expectedResources = ["about.css", "app-icon.png", "settings.css"];
 const expectedCsp = "default-src 'self'; style-src 'self'; font-src 'self'; script-src 'self'; "
-  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost "
-  + "https://github.com https://api.github.com";
+  + "img-src 'self' asset: https://asset.localhost; connect-src ipc: http://ipc.localhost";
 
 const sorted = (values) => [...values].sort();
 const attributeValues = (source, attribute) => [...source.matchAll(

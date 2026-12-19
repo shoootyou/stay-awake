@@ -155,7 +155,7 @@ test("keeps Linux packaging limited to deb without updater artifacts", () => {
   const linux = JSON.parse(read("src-tauri/tauri.linux.conf.json"));
 
   assert.deepEqual(linux.bundle.targets, ["deb"]);
-  assert.equal(linux.bundle.createUpdaterArtifacts, false);
+  assert.equal("createUpdaterArtifacts" in linux.bundle, false);
 });
 
 test("keeps the required Linux packages and executable installer in one repository-owned script", (t) => {
