@@ -44,7 +44,6 @@ Stay Awake is a tray utility that prevents your computer from sleeping on macOS 
 - **Global hotkey**: toggle active/inactive from anywhere
 - **Idle detection**: skips jiggle while you are using the mouse
 - **Launch at Login**: configurable on desktop
-- **macOS release metadata**: signed update metadata ships with macOS releases
 - **Internationalization**: English, Spanish, French, German, Portuguese (BR), Japanese, Chinese (Simplified), and Korean
 
 ## Installation
