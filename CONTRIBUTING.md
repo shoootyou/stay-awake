@@ -134,9 +134,9 @@ Release Please updates the versions in `src-tauri/Cargo.toml`, `src-tauri/tauri.
 
 ## Releases
 
-Release Please opens the release PR with a token of the project's GitHub App, so CI runs on it. When a release is created, the release workflow finds or creates the GitHub release for the tag without changing notes on an existing release. It then builds macOS and Linux in parallel with `tauri-apps/tauri-action` `action-v1.0.0`.
+Release Please opens the release PR with a token of the project's GitHub App, so CI runs on it. Merging that PR creates the tag and the GitHub release. The release workflow then builds macOS and Linux in parallel with `tauri-apps/tauri-action`. The build jobs only build and hand their files on as artifacts; one job after them attaches the `.dmg` and the `.deb` to the release. If a build fails, the release fails: nothing is attached and the cask is not updated.
 
-The macOS build uploads the signed, notarized DMG and updater metadata. The Linux build uploads the amd64 `.deb`; it is nonblocking, so a Linux failure leaves the release and Homebrew cask update running. The workflow adds a warning annotation and run summary when that happens. The distribution workflow updates `shoootyou/homebrew-tap` from the macOS DMG. It writes the cask through the GitHub contents API with an App token limited to that repository, so the tap is never checked out and no credential stays on the runner.
+The distribution workflow then updates `shoootyou/homebrew-tap` from the macOS DMG. It writes the cask through the GitHub contents API with an App token limited to that repository, so the tap is never checked out and no credential stays on the runner.
 
 The App's client ID is the variable `RELEASER_GITHUB_CLIENT_ID` and its private key the secret `RELEASER_GITHUB_PRIVATE_KEY` of the `release` environment, which only `main` can use. Only the Release Please job and the cask job use that environment, and each mints its own short-lived token.
 
