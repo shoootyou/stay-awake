@@ -70,7 +70,7 @@ jobs:
   build-macos:
     name: Build macOS
     needs: create-release
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 60
     environment: public
     permissions:
@@ -102,9 +102,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             src-tauri/target
-          key: release-cargo-macos-latest-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: release-cargo-macos-26-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: |
-            release-cargo-macos-latest-
+            release-cargo-macos-26-
 
       - name: Import Apple certificate
         env:

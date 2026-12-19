@@ -18,7 +18,7 @@ concurrency:
 jobs:
   update-homebrew:
     name: Update Homebrew Cask
-    runs-on: macos-latest
+    runs-on: macos-26
     environment: release
     steps:
       - name: Extract version

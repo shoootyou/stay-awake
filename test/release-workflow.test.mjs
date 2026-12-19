@@ -16,7 +16,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -100,7 +101,7 @@ const matrixOs = (job) => {
     .match(/^ {10}- ([\w.-]+)$/gm)?.map((line) => line.trim().slice(2)) ?? [];
 };
 
-// CI and release artifact builds use Ubuntu 24.04; macOS remains macos-latest for its Apple Silicon DMG.
+// Every runner is a fixed image: Ubuntu 24.04, and macOS 26 on arm64 for the Apple silicon DMG.
 const runnerLabels = (job) => {
   const match = /^ {4}runs-on:[ \t]*(.*)$/m.exec(job);
   assert.notEqual(match, null, "job must declare runs-on");
@@ -225,7 +226,7 @@ test("runs Clippy on macOS and builds nothing for Windows", () => {
   const ci = read(".github/workflows/ci.yml");
   const build = jobBlock(ci, "build");
 
-  assert.deepEqual(runnerLabels(build), ["macos-latest", "ubuntu-24.04"]);
+  assert.deepEqual(runnerLabels(build), ["macos-26", "ubuntu-24.04"]);
   assert.match(
     build,
     /if: runner\.os == 'macOS'\n {8}working-directory: src-tauri\n {8}run: cargo clippy --locked --all-targets -- -D warnings/,
@@ -239,7 +240,7 @@ test("builds the release bundles on pull requests without any secret", () => {
   const bundle = jobBlock(ci, "bundle");
   const runs = runBodies(bundle);
 
-  assert.deepEqual(runnerLabels(bundle), ["macos-latest", "ubuntu-24.04"]);
+  assert.deepEqual(runnerLabels(bundle), ["macos-26", "ubuntu-24.04"]);
   assert.deepEqual(needsJobs(bundle).sort(), ["cargo-audit", "lint-and-check"]);
   assert.ok(runs.includes("npx tauri build --ci --verbose"), "bundle job builds with the project's own config");
   assert.doesNotMatch(bundle, /--config|createUpdaterArtifacts/, "no updater setting is left to override");
@@ -340,11 +341,20 @@ test("pins every Linux CI and release runner, including matrix Linux, to ubuntu-
     for (const name of jobs) {
       for (const label of runnerLabels(jobBlock(workflow, name))) {
         if (label.startsWith("ubuntu-")) assert.equal(label, "ubuntu-24.04", `${path} ${name}`);
-        if (label.startsWith("macos-")) assert.equal(label, "macos-latest", `${path} ${name}`);
+        if (label.startsWith("macos-")) assert.equal(label, "macos-26", `${path} ${name}`);
         assert.doesNotMatch(label, /^windows-/, `${path} ${name} runs on Windows`);
       }
     }
-    assert.doesNotMatch(workflow, /ubuntu-latest/, `${path} must not use ubuntu-latest`);
+  }
+});
+
+test("uses no floating runner label in any workflow", () => {
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    const workflow = read(`.github/workflows/${name}`);
+    assert.doesNotMatch(workflow, /\b(?:macos|ubuntu|windows)-latest\b/, `${name} uses a floating runner label`);
+    for (const [, label] of workflow.matchAll(/^ {4}runs-on:[ \t]*(\S+)/gm)) {
+      assert.match(label, /^(?:ubuntu-24\.04|macos-26|\$\{\{)/, `${name} runner ${label}`);
+    }
   }
 });
 
