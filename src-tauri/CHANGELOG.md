@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.4](https://github.com/shoootyou/stay-awake/compare/v1.2.3...v1.2.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **release:** split build from upload, drop the updater and Windows, mark the cask arm64 ([5eff3db](https://github.com/shoootyou/stay-awake/commit/5eff3db9836e9ee98305cfa06329378dfc7851a9))
+
 ## [1.2.3](https://github.com/shoootyou/stay-awake/compare/v1.2.2...v1.2.3) (2026-12-18)
 
 
