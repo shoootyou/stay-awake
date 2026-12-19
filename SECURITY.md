@@ -40,7 +40,6 @@ Stay Awake is a local-only desktop application for macOS and Linux amd64 `.deb` 
 - The Stay Awake application binaries
 - The Tauri shell and Rust backend
 - The bundled frontend assets
-- The macOS updater channel (`latest.json` signature validation)
 
 Out of scope: third-party dependencies (please report those upstream) and the user's operating system configuration.
 

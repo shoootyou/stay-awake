@@ -79,14 +79,17 @@ Mouse Circle, or Mouse Zen in Settings if mouse jiggle works for your setup.
 
 ## Updates
 
+Stay Awake does not update itself. Updates come through Homebrew or a new download.
+
 **Homebrew (macOS)**: run `brew upgrade shoootyou/tap/stay-awake`.
 
-**Manual DMG install (macOS)**: macOS releases publish signed update metadata. To update,
-install the new DMG.
+**Manual download (macOS)**: download the new `.dmg` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and drag **Stay Awake** to your Applications folder, replacing the old copy.
 
-**Linux (.deb)**: Linux `.deb` installs do not use the in-app updater. Download the new `.deb` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and install it with `sudo apt install ./<downloaded-file>.deb`.
+**Linux (.deb)**: download the new `.deb` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and install it with `sudo apt install ./<downloaded-file>.deb`.
 
 ## System Requirements
+
+Stay Awake supports macOS and Linux.
 
 **macOS**
 - macOS 12 Monterey or later

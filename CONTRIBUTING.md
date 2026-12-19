@@ -4,6 +4,8 @@ This guide covers local setup, checks, and contribution conventions.
 
 ## Development Prerequisites
 
+Stay Awake supports macOS and Linux.
+
 - Rust `1.100.1`, pinned in `rust-toolchain.toml`
 - Node.js 26, matching CI
 - Tauri CLI: `cargo install tauri-cli`
@@ -23,7 +25,7 @@ Runtime notes for Linux users/contributors testing the app:
 
 - NetworkManager is required for WiFi mode.
 - `xdotool` is recommended for mouse-jiggle modes. `Power Only` works without it.
-- Linux `.deb` installs do not include an in-app updater.
+- Stay Awake does not update itself. A `.deb` is updated by installing the new one.
 
 ## Run checks locally
 
@@ -46,15 +48,15 @@ npm ci && npm test
 CI runs on pull requests to `main` and on nothing else. Besides the commands above it:
 
 - runs `cargo test` on macOS and Linux, and Clippy on both: Linux in `Rust: Fmt & Clippy`, macOS in
-  `Build: macos-latest`;
-- runs `cargo check --locked --all-targets` on Windows (the `Rust: Check (windows-latest)` job). It
-  only compiles: Windows is not a supported platform yet;
-- builds the release bundles without signing, notarization or updater artifacts (the `Bundle` jobs):
-  `.app` and `.dmg` on macOS, `.deb` on Linux. To repeat it locally:
+  `Build: macos-26`;
+- builds the release bundles without signing or notarization (the `Bundle` jobs): `.app` and `.dmg`
+  on macOS, `.deb` on Linux. To repeat it locally:
 
   ```sh
-  npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+  npx tauri build --ci --verbose
   ```
+
+  On Linux, set `TAURI_LINUX_AYATANA_APPINDICATOR=true` first, as CI does.
 
 ## Icons
 
