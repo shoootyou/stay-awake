@@ -7,7 +7,7 @@
  *   - Requires the Linux failure report to read the action outcome rather than job result.
  *   - Keeps CI builds independent of commitlint and pins CI/release Linux runners to Ubuntu 24.04.
  *   - Requires uncommented, SHA-pinned checkout and setup-node steps in the contract-tests job.
- *   - Requires pull request CI to run Clippy on macOS, compile-check Windows, and build unsigned bundles.
+ *   - Requires pull request CI to run Clippy on macOS and build unsigned bundles, and to have no Windows job.
  * @edge-cases
  *   - Release tags flow through environment variables, not shell-expanded workflow expressions.
  *   - Linux build failure remains observable despite job-level continue-on-error.
@@ -101,7 +101,6 @@ const matrixOs = (job) => {
 };
 
 // CI and release artifact builds use Ubuntu 24.04; macOS remains macos-latest for its Apple Silicon DMG.
-// The Windows compile check ships nothing, so it follows windows-latest.
 const runnerLabels = (job) => {
   const match = /^ {4}runs-on:[ \t]*(.*)$/m.exec(job);
   assert.notEqual(match, null, "job must declare runs-on");
@@ -222,10 +221,9 @@ test("keeps CI builds independent from commitlint while retaining commitlint as 
   assert.deepEqual(needsJobs(jobBlock(ci, "contract-tests")), []);
 });
 
-test("runs Clippy on macOS and compile-checks Windows without tests or bundles", () => {
+test("runs Clippy on macOS and builds nothing for Windows", () => {
   const ci = read(".github/workflows/ci.yml");
   const build = jobBlock(ci, "build");
-  const windows = jobBlock(ci, "windows-check");
 
   assert.deepEqual(runnerLabels(build), ["macos-latest", "ubuntu-24.04"]);
   assert.match(
@@ -233,9 +231,7 @@ test("runs Clippy on macOS and compile-checks Windows without tests or bundles",
     /if: runner\.os == 'macOS'\n {8}working-directory: src-tauri\n {8}run: cargo clippy --locked --all-targets -- -D warnings/,
   );
   assert.match(build, /^ {10}components: clippy$/m, "build job must install the clippy component");
-  assert.deepEqual(runnerLabels(windows), ["windows-latest"]);
-  assert.deepEqual(runBodies(windows), ["cargo check --locked --all-targets"]);
-  assert.doesNotMatch(windows, /cargo test|tauri build/);
+  assert.doesNotMatch(ci, /windows/i, "CI has no Windows job");
 });
 
 test("builds the release bundles on pull requests without any secret", () => {
@@ -328,7 +324,7 @@ test("parses flow-style needs with trailing whitespace and comments", () => {
 
 test("resolves the expected number of runner labels in CI and release workflows", () => {
   for (const [path, expectedCount] of [
-    [".github/workflows/ci.yml", 9],
+    [".github/workflows/ci.yml", 8],
     [".github/workflows/release.yml", 4],
   ]) {
     const workflow = read(path);
@@ -349,7 +345,7 @@ test("pins every Linux CI and release runner, including matrix Linux, to ubuntu-
       for (const label of runnerLabels(jobBlock(workflow, name))) {
         if (label.startsWith("ubuntu-")) assert.equal(label, "ubuntu-24.04", `${path} ${name}`);
         if (label.startsWith("macos-")) assert.equal(label, "macos-latest", `${path} ${name}`);
-        if (label.startsWith("windows-")) assert.equal(label, "windows-latest", `${path} ${name}`);
+        assert.doesNotMatch(label, /^windows-/, `${path} ${name} runs on Windows`);
       }
     }
     assert.doesNotMatch(workflow, /ubuntu-latest/, `${path} must not use ubuntu-latest`);
@@ -359,7 +355,7 @@ test("pins every Linux CI and release runner, including matrix Linux, to ubuntu-
 test("pins every external workflow action to a SHA with a version comment", () => {
   for (const [path, expectedExternalActions] of [
     [".github/workflows/release.yml", 10],
-    [".github/workflows/ci.yml", 18],
+    [".github/workflows/ci.yml", 16],
     [".github/workflows/distribute.yml", 1],
     [".github/workflows/release-please.yml", 2],
   ]) {
