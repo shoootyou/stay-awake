@@ -21,9 +21,9 @@ const isMac = navigator.platform.toUpperCase().indexOf("MAC") >= 0;
 
 // Linux platform signal, resolved via a backend-sourced command rather than UA-sniffing.
 // `isMac` above is a `navigator.platform` heuristic kept only for hotkey-glyph rendering
-// (⌘ vs Ctrl) — it cannot reliably distinguish Linux from Windows across webview engines
-// (both fail the "MAC" substring test identically), so it is unsuitable for the
-// xdotool-specific accessibility copy below, which needs a genuine Linux/non-Linux split.
+// (⌘ vs Ctrl). `navigator.platform` is deprecated and webview engines may report it
+// differently, so a failed "MAC" test does not prove Linux and it is unsuitable for the
+// xdotool-specific accessibility copy below, which needs a genuine Linux/macOS split.
 let isLinux = false;
 
 // Resolve the real platform from the backend and, on Linux, swap the accessibility
