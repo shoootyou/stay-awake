@@ -3,6 +3,7 @@
  * @interface assertProjectPageLinks(): void
  * @behavior
  *   - Requires the generated Homebrew cask to emit the public project page as its homepage.
+ *   - Requires the generated cask to declare that it needs an Apple silicon Mac.
  *   - Requires README.md to expose the public project page through an inline Markdown link.
  *   - Rejects conflicting Website, Homepage, or Project page links in project documentation.
  * @edge-cases
@@ -45,6 +46,19 @@ test("writes the public project page as the generated cask homepage", () => {
   const cask = workflow.slice(generatorStart, generatorEnd);
   assert.ok(cask.includes(`homepage "${projectPage}"`), "generated cask homepage");
   assert.doesNotMatch(cask, /homepage "https:\/\/github\.com\/\$\{REPO\}"/, "legacy cask homepage");
+});
+
+test("requires an Apple silicon Mac in the generated cask, between the homepage and the app", () => {
+  const workflow = readFileSync(join(root, ".github/workflows/distribute.yml"), "utf8");
+  const generatorStart = workflow.indexOf('cat > "$RUNNER_TEMP/stay-awake.rb" << EOF');
+  const cask = workflow.slice(generatorStart, workflow.indexOf("\n          EOF", generatorStart));
+  const stanzas = cask.split("\n").map((line) => line.trim()).filter(Boolean);
+
+  assert.equal(stanzas.filter((line) => line.startsWith("depends_on ")).length, 1, "one depends_on stanza");
+  assert.ok(stanzas.includes("depends_on arch: :arm64"), "the cask refuses an Intel Mac");
+  const position = (prefix) => stanzas.findIndex((line) => line.startsWith(prefix));
+  assert.ok(position("homepage ") < position("depends_on "), "depends_on follows homepage");
+  assert.ok(position("depends_on ") < position("app "), "depends_on comes before app");
 });
 
 test("links the README to the public project page outside code fences", () => {

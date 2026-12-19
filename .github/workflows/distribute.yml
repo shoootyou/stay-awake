@@ -63,6 +63,8 @@ jobs:
             desc "Keep your computer awake and active"
             homepage "https://shoootyou.dev/projects/stay-awake/"
 
+            depends_on arch: :arm64
+
             app "Stay Awake.app"
 
             zap trash: [
