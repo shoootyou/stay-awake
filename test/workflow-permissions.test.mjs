@@ -7,7 +7,7 @@
  *   - Rejects unknown workflows and jobs, including jobs with extra read scopes.
  *   - Allows only Release Please to call the release workflow and release only by workflow_call.
  *   - Confines signing secrets to release and gives each job only its documented environment.
- *   - Passes no secret from Release Please to the workflows it calls.
+ *   - Passes every secret from Release Please to the two workflows it calls, and from no other job.
  *   - Confines the GitHub App variable (client id) and secret (key) to one token step in each of
  *     the two jobs that write to a repository, scoped to one repository and the permissions the
  *     job needs, and rejects a client id read from a secret.
@@ -237,16 +237,21 @@ test("runs release please only for main pushes and forwards its created release 
   assert.equal(releasePlease.jobs.distribute.with.tag_name, tagName, "distribution tag source");
 });
 
-test("passes no secret to the called workflows: they read their own environments", () => {
-  for (const [name, source] of readWorkflowSources()) {
-    assert.doesNotMatch(source, /secrets:\s*inherit/, `.github/workflows/${name} passes every secret`);
+test("passes the secrets to the two called workflows by inheritance and nowhere else", () => {
+  const workflows = readWorkflows();
+  const passing = [...workflows].flatMap(([name, workflow]) => Object.entries(workflow.jobs)
+    .filter(([, job]) => Object.hasOwn(job, "secrets"))
+    .map(([jobName, job]) => [`${name}:${jobName}`, job.secrets]));
+
+  assert.deepEqual(passing, [
+    ["release-please.yml:build", "inherit"],
+    ["release-please.yml:distribute", "inherit"],
+  ], "only the two calls pass secrets, and they pass them all");
+  for (const [name, workflow] of workflows) {
+    const triggers = Object.hasOwn(workflow, "on") ? workflow.on : workflow.true;
+    assert.equal(triggers?.workflow_call?.secrets, undefined, `${name} declares no secret map`);
   }
-  for (const [name, workflow] of readWorkflows()) {
-    for (const [jobName, job] of Object.entries(workflow.jobs)) {
-      if (job.uses) assert.equal(job.secrets, undefined, `${label(name, jobName)} passes secrets`);
-    }
-  }
-  const jobs = readWorkflows().get("release-please.yml").jobs;
+  const jobs = workflows.get("release-please.yml").jobs;
   assert.deepEqual(Object.keys(jobs).filter((name) => jobs[name].uses), ["build", "distribute"]);
 });
 
