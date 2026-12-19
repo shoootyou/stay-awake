@@ -407,17 +407,21 @@ test("passes the created release ID and selected tag to both release builds", ()
   }
 });
 
-test("keeps updater publishing and Apple signing exclusive to the public macOS build", () => {
+test("keeps Apple signing exclusive to the public macOS build and publishes no updater file", () => {
   const release = read(".github/workflows/release.yml");
   const macos = jobBlock(release, "build-macos");
   const linux = jobBlock(release, "build-linux");
 
   assert.match(macos, /^ {4}environment: public$/m);
-  assert.match(macos, /uploadUpdaterJson: true/);
   assert.match(macos, /APPLE_/);
-  assert.match(macos, /TAURI_SIGNING_PRIVATE_KEY/);
-  assert.match(linux, /uploadUpdaterJson: false/);
-  assert.doesNotMatch(linux, /APPLE_|TAURI_SIGNING_PRIVATE_KEY/);
+  assert.doesNotMatch(linux, /APPLE_/);
+  for (const name of readdirSync(join(root, ".github/workflows"))) {
+    assert.doesNotMatch(
+      read(`.github/workflows/${name}`),
+      /uploadUpdaterJson|TAURI_SIGNING|latest\.json|createUpdaterArtifacts/,
+      `${name} still names the updater`,
+    );
+  }
 });
 
 test("fails the release when the Linux build fails", () => {

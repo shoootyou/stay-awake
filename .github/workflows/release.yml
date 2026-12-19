@@ -26,9 +26,6 @@ permissions:
 # Required variables in the "public" GitHub environment:
 #   APPLE_SIGNING_IDENTITY       — e.g. "Developer ID Application: Your Name (TEAM_ID)"
 #
-# Updater signing:
-#   TAURI_SIGNING_PRIVATE_KEY          — Ed25519 private key for signing updater bundles
-#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD — Password for the signing key
 
 jobs:
   create-release:
@@ -143,12 +140,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.create-release.outputs.release-id }}
           tagName: ${{ inputs.tag_name }}
-          uploadUpdaterJson: true
           args: --verbose
 
       - name: Clean up keychain
@@ -207,5 +201,4 @@ jobs:
         with:
           releaseId: ${{ needs.create-release.outputs.release-id }}
           tagName: ${{ inputs.tag_name }}
-          uploadUpdaterJson: false
           args: --verbose

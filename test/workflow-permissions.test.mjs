@@ -174,7 +174,7 @@ test("confines signing secrets and the environments to the jobs that need them",
   const workflows = readWorkflows();
   const release = workflows.get("release.yml");
   const signingNames = [...new Set(
-    JSON.stringify(release).match(/(?:APPLE_[A-Z_]+|TAURI_SIGNING_PRIVATE_KEY(?:_PASSWORD)?)/g) ?? [],
+    JSON.stringify(release).match(/APPLE_[A-Z_]+/g) ?? [],
   )];
   assert.ok(signingNames.length > 0, "release workflow must name its signing secrets");
 
