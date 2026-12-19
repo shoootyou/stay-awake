@@ -3372,7 +3372,6 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "unic-langid",
- "windows-sys 0.101.0",
  "zbus 6.7.0",
 ]
 
