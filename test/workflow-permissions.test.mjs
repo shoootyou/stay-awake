@@ -312,7 +312,13 @@ test("writes the cask through the contents API with the tap token and no checkou
   assert.match(write.run, /repos\/shoootyou\/homebrew-tap\/contents\/Casks\/stay-awake\.rb/);
   assert.match(write.run, /-f branch=main/);
   assert.match(write.run, /\$\{sha:\+-f sha="\$sha"\}/, "an update sends the sha it replaces");
-  assert.match(write.run, /\|\| sha=\n/, "a failed lookup must not leave its body in sha");
+  assert.match(write.run, /^ *set -euo pipefail$/m, "a failed lookup stops the job");
+  assert.match(
+    write.run,
+    /sha=\$\(gh api "repos\/shoootyou\/homebrew-tap\/contents\/Casks\?ref=main" \\\n\s+--jq '\.\[\] \| select\(\.name == "stay-awake\.rb"\) \| \.sha'\)/,
+    "the sha comes from the directory listing, so only a missing file gives an empty answer",
+  );
+  assert.doesNotMatch(write.run, /2>\s*\/dev\/null|\|\|\s*sha=|--jq \.sha/, "the lookup hides no error");
   assert.match(write.run, /git hash-object/, "an unchanged cask skips the write");
   for (const step of job.steps) {
     const source = JSON.stringify(step);
