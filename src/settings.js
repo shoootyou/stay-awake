@@ -310,7 +310,8 @@ async function grantAccessibility() {
 async function saveProfileAs() {
   const raw = prompt("Profile name:");
   if (!raw || !raw.trim()) return;
-  const name = raw.trim().replace(/[\/\\:*?"<>|.\x00]/g, "").substring(0, 64);
+  // Count code points like the backend does: substring() counts UTF-16 units and can split an emoji.
+  const name = Array.from(raw.trim().replace(/[\/\\:*?"<>|.\x00]/g, "")).slice(0, 64).join("");
   if (!name) return;
   try {
     await invoke("save_profile", { name });

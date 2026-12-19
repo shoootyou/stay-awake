@@ -367,7 +367,7 @@ test("strips JavaScript comments without losing later frontend contracts", () =>
   assert.match(settingsJs, /^\s*\/\//m, "settings.js has a full-line comment to strip");
   assert.doesNotMatch(uncommentedSettingsJs, /^\s*\/\//m,
     "settings.js retains no full-line comments");
-  for (const anchor of ["substring(0, 64)", "removeBtn", "invoke("]) {
+  for (const anchor of ["slice(0, 64)", "removeBtn", "invoke("]) {
     assert.ok(uncommentedSettingsJs.includes(anchor), `settings.js loses ${anchor} after comment stripping`);
   }
   const cases = [
