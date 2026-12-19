@@ -7,6 +7,7 @@
  *   - Rejects unknown workflows and jobs, including jobs with extra read scopes.
  *   - Allows only Release Please to call the release workflow and release only by workflow_call.
  *   - Confines signing secrets to release and gives each job only its documented environment.
+ *   - Passes no secret from Release Please to the workflows it calls.
  *   - Confines the GitHub App variable (client id) and secret (key) to one token step in each of
  *     the two jobs that write to a repository, scoped to one repository and the permissions the
  *     job needs, and rejects a client id read from a secret.
@@ -234,6 +235,19 @@ test("runs release please only for main pushes and forwards its created release 
   );
   assert.equal(releasePlease.jobs.distribute.if, releaseCreated, "distribution release-created guard");
   assert.equal(releasePlease.jobs.distribute.with.tag_name, tagName, "distribution tag source");
+});
+
+test("passes no secret to the called workflows: they read their own environments", () => {
+  for (const [name, source] of readWorkflowSources()) {
+    assert.doesNotMatch(source, /secrets:\s*inherit/, `.github/workflows/${name} passes every secret`);
+  }
+  for (const [name, workflow] of readWorkflows()) {
+    for (const [jobName, job] of Object.entries(workflow.jobs)) {
+      if (job.uses) assert.equal(job.secrets, undefined, `${label(name, jobName)} passes secrets`);
+    }
+  }
+  const jobs = readWorkflows().get("release-please.yml").jobs;
+  assert.deepEqual(Object.keys(jobs).filter((name) => jobs[name].uses), ["build", "distribute"]);
 });
 
 test("keeps the GitHub App variable and key in one scoped token step per writing job", () => {
