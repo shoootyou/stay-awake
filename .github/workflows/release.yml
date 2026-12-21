@@ -99,7 +99,7 @@ jobs:
 
       # With no releaseId and no tagName the action only builds.
       - name: Build and sign the bundles
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
         # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
           APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
@@ -188,7 +188,7 @@ jobs:
 
       # With no releaseId and no tagName the action only builds.
       - name: Build the bundles
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # action-v1.0.0
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
         # action-v1.0.1 was one day old on 2026-12-18, under the three days a pin waits for.
         env:
           TAURI_LINUX_AYATANA_APPINDICATOR: true
