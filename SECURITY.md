@@ -35,7 +35,7 @@ To help us investigate quickly, please include:
 
 ## Scope
 
-Stay Awake is a local-only desktop application for macOS and Linux amd64 `.deb` installs. It has no server component, no remote backend, and does not transmit user data. The scope of this policy covers:
+Stay Awake is a local-only desktop application for macOS and Linux x86_64, installed from the release files or with Homebrew. It has no server component, no remote backend, and does not transmit user data. The scope of this policy covers:
 
 - The Stay Awake application binaries
 - The Tauri shell and Rust backend

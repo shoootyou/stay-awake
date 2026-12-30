@@ -25,7 +25,7 @@ Runtime notes for Linux users/contributors testing the app:
 
 - NetworkManager is required for WiFi mode.
 - `xdotool` is recommended for mouse-jiggle modes. `Power Only` works without it.
-- Stay Awake does not update itself. A `.deb` is updated by installing the new one.
+- Stay Awake does not update itself. A Homebrew install is updated with `brew upgrade`, a `.deb` install by installing the new `.deb`.
 
 ## Run checks locally
 
@@ -130,13 +130,15 @@ This project uses semantic versioning. Version bumps are determined automaticall
 - `feat:` commits trigger a **minor** bump (0.X.0)
 - `BREAKING CHANGE` or `!` commits trigger a **major** bump (X.0.0)
 
+Only commits that touch a file under `src-tauri/` count. A change to the frontend, the workflows, the tests or the docs alone opens no release, whatever its type.
+
 Release Please updates the versions in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `package.json`. A release-workflow contract test checks that the frontend and Tauri versions match.
 
 ## Releases
 
 Release Please opens the release PR with a token of the project's GitHub App, so CI runs on it. Merging that PR creates the tag and the GitHub release. The release workflow then builds macOS and Linux in parallel with `tauri-apps/tauri-action`. The build jobs only build and hand their files on as artifacts; one job after them attaches the `.dmg` and the `.deb` to the release. If a build fails, the release fails: nothing is attached and the cask is not updated.
 
-The distribution workflow then updates `shoootyou/homebrew-tap` from the macOS DMG. It writes the cask through the GitHub contents API with an App token limited to that repository, so the tap is never checked out and no credential stays on the runner.
+The distribution workflow then updates `shoootyou/homebrew-tap` from the macOS `.dmg` and the Linux `.deb`: one cask serves macOS on Apple silicon and Linux on x86_64. It writes the cask through the GitHub contents API with an App token limited to that repository, so the tap is never checked out and no credential stays on the runner.
 
 The App's client ID is the variable `RELEASER_GITHUB_CLIENT_ID` and its private key the secret `RELEASER_GITHUB_PRIVATE_KEY` of the `release` environment, which only `main` can use. Only the Release Please job and the cask job use that environment, and each mints its own short-lived token.
 
