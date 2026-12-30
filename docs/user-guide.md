@@ -353,8 +353,9 @@ your Applications folder, replacing the old copy.
 
 ## Uninstalling a Homebrew install
 
-Run `brew uninstall shoootyou/tap/stay-awake`. Add `--zap` to remove your settings too and,
-on Linux, the Launch at Login entry. The system libraries you installed on Linux stay.
+Run `brew uninstall shoootyou/tap/stay-awake`. Add `--zap` to remove your settings
+and app data too and, on Linux, the Launch at Login entry. The system libraries you installed on
+Linux stay.
 
 ---
 

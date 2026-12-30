@@ -76,7 +76,7 @@ To uninstall, on either system:
 brew uninstall shoootyou/tap/stay-awake
 ```
 
-Add `--zap` to remove your settings too and, on Linux, the Launch at Login entry.
+Add `--zap` to remove your settings and app data too and, on Linux, the Launch at Login entry.
 
 ### Manual download
 

@@ -123,10 +123,14 @@ test("points the Linux menu entry at absolute paths", () => {
   assert.match(linux, /"Icon=stay-awake",\n *"Icon=\{\{staged_path\}\}\/usr\/share\/icons\/[^"]*\/stay-awake\.png"$/m);
 });
 
-test("zaps the settings on each platform and the login entry on Linux", () => {
+test("zaps the settings and app data on each platform, and the login entry on Linux", () => {
   const zapped = (name) => matches(block(name).match(/zap trash: \[([^]*?)\]/)[1], /"([^"]*)"/g);
   assert.ok(zapped("on_macos").includes("~/Library/Application Support/stay-awake"));
-  assert.deepEqual(zapped("on_linux"), ["~/.config/autostart/Stay Awake.desktop", "~/.config/stay-awake"]);
+  assert.deepEqual(zapped("on_linux"), [
+    "~/.config/autostart/Stay Awake.desktop",
+    "~/.config/stay-awake",
+    "~/.local/share/com.shoootyou.stay-awake",
+  ]);
 });
 
 test("names the system packages on Linux only", () => {

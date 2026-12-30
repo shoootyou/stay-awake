@@ -107,6 +107,7 @@ jobs:
               zap trash: [
                 "~/.config/autostart/Stay Awake.desktop",
                 "~/.config/stay-awake",
+                "~/.local/share/com.shoootyou.stay-awake",
               ]
 
               caveats <<~CAVEATS
