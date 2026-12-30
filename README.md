@@ -98,10 +98,21 @@ The Linux build is made on Ubuntu 24.04 and needs glibc 2.34 or later. The app s
 - **NetworkManager**: required for WiFi mode. Other modes work without it.
 - **`xdotool`**: recommended for the mouse-jiggle modes (Subtle, Zen, Circle). `Power Only` works without it. The `.deb` declares `xdotool` as a `Recommends`; with Homebrew you install it yourself.
 
-**Why `Power Only` is the default on Linux:** mouse-jiggle modes use `xdotool` to inject absolute
-mouse motion. The project could not confirm that this resets GNOME/Mutter's idle timer under
-Wayland, so the default uses `systemd-inhibit` instead. On X11, you can choose Mouse Subtle,
-Mouse Circle, or Mouse Zen in Settings if mouse jiggle works for your setup.
+### Screen locks on Linux
+
+While the engine is active, in every mode, Stay Awake keeps the screen from blanking or locking
+because you are idle. It asks for that through two interfaces:
+
+- `org.freedesktop.ScreenSaver`, which GNOME listens to.
+- logind's `idle` inhibitor, which KDE Plasma, swayidle and hypridle listen to.
+
+A manual lock, `loginctl lock-session`, user switching and suspend still lock the screen. See the
+[user guide](docs/user-guide.md#screen-locks-on-linux) to check what the app is holding.
+
+**Why `Power Only` is the default on Linux:** it needs no `xdotool`. The mouse-jiggle modes use it
+to move the pointer, and under Wayland that movement does not reset GNOME's idle timer. On X11,
+you can choose Mouse Subtle, Mouse Circle, or Mouse Zen in Settings if mouse jiggle works for your
+setup.
 
 ## Updates
 
