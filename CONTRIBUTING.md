@@ -130,6 +130,8 @@ This project uses semantic versioning. Version bumps are determined automaticall
 - `feat:` commits trigger a **minor** bump (0.X.0)
 - `BREAKING CHANGE` or `!` commits trigger a **major** bump (X.0.0)
 
+Only commits that touch a file under `src-tauri/` count. A change to the frontend, the workflows, the tests or the docs alone opens no release, whatever its type.
+
 Release Please updates the versions in `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `package.json`. A release-workflow contract test checks that the frontend and Tauri versions match.
 
 ## Releases
