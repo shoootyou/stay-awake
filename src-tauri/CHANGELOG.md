@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.5](https://github.com/shoootyou/stay-awake/compare/v1.2.4...v1.2.5) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** close three zbus D-Bus advisories and update every dependency ([#98](https://github.com/shoootyou/stay-awake/issues/98)) ([4755f0a](https://github.com/shoootyou/stay-awake/commit/4755f0abfbdc8cea471df6f2a18957d08883c27c))
+
 ## [1.2.4](https://github.com/shoootyou/stay-awake/compare/v1.2.3...v1.2.4) (2026-12-19)
 
 
