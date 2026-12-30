@@ -110,22 +110,31 @@ test("unpacks the deb with the system's dpkg-deb, or with Homebrew's when there 
   const linux = block("on_linux");
   const unpackWith = (condition) => matches(
     linux,
-    new RegExp(`^ *${condition} "/usr/bin/dpkg-deb" do\\n *run "([^"]*)"`, "gm"),
-  );
-  assert.deepEqual(unpackWith("if_path_exists"), ["/usr/bin/dpkg-deb"]);
-  assert.deepEqual(unpackWith("unless_path_exists"), ["{{HOMEBREW_PREFIX}}/opt/dpkg/bin/dpkg-deb"]);
+    new RegExp(`^ *${condition} "/usr/bin/dpkg-deb" do\\n *run (.*,\\n *args: .*)$`, "gm"),
+  ).map((run) => run.replace(/\n */, " "));
+  const args = 'args: ["--extract", "{{staged_path}}/Stay.Awake_{{version}}_amd64.deb", "{{staged_path}}"]';
+  assert.deepEqual(unpackWith("if_path_exists"), [`"/usr/bin/dpkg-deb", ${args}`]);
+  assert.deepEqual(unpackWith("unless_path_exists"), [`"{{HOMEBREW_PREFIX}}/opt/dpkg/bin/dpkg-deb", ${args}`]);
   assert.match(linux, /^ *depends_on formula: "dpkg" unless File\.executable\?\("\/usr\/bin\/dpkg-deb"\)$/m);
 });
 
-test("points the Linux menu entry at absolute paths", () => {
+test("installs the Linux menu entry for the user and points it at absolute paths", () => {
   const linux = block("on_linux");
+  assert.deepEqual(
+    matches(linux, /^ *artifact "usr\/share\/applications\/Stay Awake\.desktop",\n *target: "(.*)"$/gm),
+    ["~/.local/share/applications/Stay Awake.desktop"],
+  );
   assert.match(linux, /"Exec=stay-awake",\n *"Exec=\{\{HOMEBREW_PREFIX\}\}\/bin\/stay-awake"$/m);
   assert.match(linux, /"Icon=stay-awake",\n *"Icon=\{\{staged_path\}\}\/usr\/share\/icons\/[^"]*\/stay-awake\.png"$/m);
 });
 
 test("zaps the settings and app data on each platform, and the login entry on Linux", () => {
   const zapped = (name) => matches(block(name).match(/zap trash: \[([^]*?)\]/)[1], /"([^"]*)"/g);
-  assert.ok(zapped("on_macos").includes("~/Library/Application Support/stay-awake"));
+  assert.deepEqual(zapped("on_macos"), [
+    "~/Library/Application Support/com.shoootyou.stay-awake",
+    "~/Library/Application Support/stay-awake",
+    "~/Library/Preferences/com.shoootyou.stay-awake.plist",
+  ]);
   assert.deepEqual(zapped("on_linux"), [
     "~/.config/autostart/Stay Awake.desktop",
     "~/.config/stay-awake",
