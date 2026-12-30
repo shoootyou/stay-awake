@@ -63,8 +63,10 @@ systemd-inhibit --list
 gnome-session-inhibit --list
 ```
 
-The engine starts when at least one of the two is held. If the screen still locks when you are
-idle, check that the tray menu says **Active** and that your desktop's command above lists the app.
+The engine starts when at least one of the two is held. If the other is not available yet, for
+example at login, Stay Awake tries it again every few seconds while the engine stays active. If
+the screen still locks when you are idle, check that the tray menu says **Active** and that your
+desktop's command above lists the app.
 To see why an inhibitor failed, quit Stay Awake and run `RUST_LOG=warn stay-awake` in a terminal.
 
 ---

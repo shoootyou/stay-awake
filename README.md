@@ -106,6 +106,9 @@ because you are idle. It asks for that through two interfaces:
 - `org.freedesktop.ScreenSaver`, which GNOME listens to.
 - logind's `idle` inhibitor, which KDE Plasma, swayidle and hypridle listen to.
 
+If one of them is not available when the engine starts, for example at login, Stay Awake tries it
+again every few seconds while the engine stays active.
+
 A manual lock, `loginctl lock-session`, user switching and suspend still lock the screen. See the
 [user guide](docs/user-guide.md#screen-locks-on-linux) to check what the app is holding.
 
