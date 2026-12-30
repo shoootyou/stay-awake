@@ -49,7 +49,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: clippy, rustfmt
           cache-workspaces: src-tauri
 
@@ -86,7 +86,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           cache-workspaces: src-tauri
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -107,7 +107,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           components: clippy
           cache-workspaces: src-tauri
 
@@ -163,7 +163,7 @@ jobs:
       - name: Install Rust toolchain
         uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
           cache-workspaces: src-tauri
 
       - name: Install Linux dependencies
