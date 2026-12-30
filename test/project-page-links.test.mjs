@@ -3,7 +3,7 @@
  * @interface assertProjectPageLinks(): void
  * @behavior
  *   - Requires the generated Homebrew cask to emit the public project page as its homepage.
- *   - Requires the generated cask to declare that it needs an Apple silicon Mac.
+ *   - Requires the generated cask to declare the one architecture of each platform.
  *   - Requires README.md to expose the public project page through an inline Markdown link.
  *   - Rejects conflicting Website, Homepage, or Project page links in project documentation.
  * @edge-cases
@@ -48,17 +48,28 @@ test("writes the public project page as the generated cask homepage", () => {
   assert.doesNotMatch(cask, /homepage "https:\/\/github\.com\/\$\{REPO\}"/, "legacy cask homepage");
 });
 
-test("requires an Apple silicon Mac in the generated cask, between the homepage and the app", () => {
+test("requires the one architecture each platform is built for, before what it installs", () => {
   const workflow = readFileSync(join(root, ".github/workflows/distribute.yml"), "utf8");
   const generatorStart = workflow.indexOf('cat > "$RUNNER_TEMP/stay-awake.rb" << EOF');
   const cask = workflow.slice(generatorStart, workflow.indexOf("\n          EOF", generatorStart));
   const stanzas = cask.split("\n").map((line) => line.trim()).filter(Boolean);
-
-  assert.equal(stanzas.filter((line) => line.startsWith("depends_on ")).length, 1, "one depends_on stanza");
-  assert.ok(stanzas.includes("depends_on arch: :arm64"), "the cask refuses an Intel Mac");
+  const macos = stanzas.indexOf("on_macos do");
+  const linux = stanzas.indexOf("on_linux do");
   const position = (prefix) => stanzas.findIndex((line) => line.startsWith(prefix));
-  assert.ok(position("homepage ") < position("depends_on "), "depends_on follows homepage");
-  assert.ok(position("depends_on ") < position("app "), "depends_on comes before app");
+
+  assert.deepEqual(
+    stanzas.filter((line) => line.startsWith("depends_on ")),
+    [
+      "depends_on arch: :arm64",
+      "depends_on arch: :x86_64",
+      'depends_on formula: "dpkg" unless File.executable?("/usr/bin/dpkg-deb")',
+    ],
+    "the cask refuses an Intel Mac and Linux on arm64, and asks for nothing else but dpkg",
+  );
+  const order = [macos, position("depends_on arch: :arm64"), position("app "), linux,
+    position("depends_on arch: :x86_64"), position("artifact ")];
+  assert.ok(!order.includes(-1), "every stanza is in the cask");
+  assert.deepEqual(order, order.toSorted((a, b) => a - b), "each depends_on is in its block, first");
 });
 
 test("links the README to the public project page outside code fences", () => {
