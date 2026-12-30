@@ -69,6 +69,7 @@ jobs:
 
             zap trash: [
               "~/Library/Application Support/com.shoootyou.stay-awake",
+              "~/Library/Application Support/stay-awake",
               "~/Library/Preferences/com.shoootyou.stay-awake.plist",
             ]
           end
