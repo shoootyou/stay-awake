@@ -92,7 +92,7 @@ The package declares `systemd` as a dependency and `xdotool` as a recommendation
 
 ### Linux prerequisites
 
-The Linux build is made on Ubuntu 24.04 and needs glibc 2.34 or later. It has also run on Ubuntu 22.04, with a warning about glibc 2.39 symbols, and on Fedora 45, where the tray, WiFi mode and mouse modes have not been checked.
+The Linux build is made on Ubuntu 24.04 and needs glibc 2.34 or later. The app starts and keeps its settings on Ubuntu 24.04, on Ubuntu 22.04 (with a warning about glibc 2.39 symbols) and on Fedora 45. The tray, WiFi mode and mouse modes have not been checked on any of them.
 
 - **System tray**: stock GNOME Shell has none, so the tray icon does not show there.
 - **NetworkManager**: required for WiFi mode. Other modes work without it.

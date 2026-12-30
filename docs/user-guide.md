@@ -23,7 +23,8 @@ sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 xdoto
 sudo dnf install webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 xdotool
 ```
 
-On Fedora, the tray, WiFi mode and mouse modes have not been checked.
+The app starts and keeps its settings on Ubuntu 24.04, Ubuntu 22.04 and Fedora 45. The tray, WiFi
+mode and mouse modes have not been checked on any of them.
 
 Start Stay Awake from your application menu or by running `stay-awake`.
 
