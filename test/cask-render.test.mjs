@@ -1,54 +1,38 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 const workflow = fileURLToPath(new URL("../.github/workflows/distribute.yml", import.meta.url));
 const { steps } = parse(readFileSync(workflow, "utf8")).jobs["update-homebrew"];
-const release = "https://github.com/shoootyou/stay-awake/releases/download/v9.8.7/Stay.Awake_9.8.7";
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-const checksums = {
-  macos: sha256(`${release}_aarch64.dmg`),
-  linux: sha256(`${release}_amd64.deb`),
+const checksums = { macos: "a".repeat(64), linux: "b".repeat(64) };
+const script = (name) => {
+  const step = steps.find((candidate) => candidate.name === name);
+  assert.ok(step, `step "${name}"`);
+  return step.run;
 };
 
-// Runs the steps that download and render, as the runner does (`bash -e`). The stub curl writes the
-// URL it was asked for as the file, so each checksum tells which file it was taken from.
+// Runs the step as the runner does (`bash -e`), with the checksums in the environment, where the
+// step before it leaves them.
 const renderCask = () => {
   const dir = mkdtempSync(join(tmpdir(), "cask-render-"));
   try {
-    writeFileSync(
-      join(dir, "curl"),
-      '#!/bin/bash\nfor arg; do case "$arg" in https://*) url=$arg ;; esac; done\nprintf %s "$url" > "${@: -1}"\n',
-      { mode: 0o755 },
-    );
-    const githubEnv = join(dir, "github-env");
-    const env = {
-      PATH: `${dir}${delimiter}${process.env.PATH}`,
-      GH_TOKEN: "unused",
-      GITHUB_ENV: githubEnv,
-      REPO: "shoootyou/stay-awake",
-      RUNNER_TEMP: dir,
-      TAG_OUT: "v9.8.7",
-      VERSION_OUT: "9.8.7",
-    };
-    const run = (name) => {
-      const step = steps.find((candidate) => candidate.name === name);
-      assert.ok(step, `step "${name}"`);
-      execFileSync("bash", ["-e", "-c", step.run], { cwd: dir, env, stdio: "pipe" });
-    };
-
-    run("Download the release files and compute their checksums");
-    for (const line of readFileSync(githubEnv, "utf8").trim().split("\n")) {
-      const [, name, value] = line.match(/^(\w+)=(.*)$/);
-      env[name] = value;
-    }
-    run("Render the cask");
+    execFileSync("bash", ["-e", "-c", script("Render the cask")], {
+      cwd: dir,
+      env: {
+        PATH: process.env.PATH,
+        LINUX_SHA256: checksums.linux,
+        MACOS_SHA256: checksums.macos,
+        REPO: "shoootyou/stay-awake",
+        RUNNER_TEMP: dir,
+        VERSION_OUT: "9.8.7",
+      },
+      stdio: "pipe",
+    });
     return readFileSync(join(dir, "stay-awake.rb"), "utf8");
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -62,6 +46,25 @@ const block = (name) => {
   return found[1];
 };
 const matches = (text, pattern) => [...text.matchAll(pattern)].map(([, value]) => value);
+
+test("follows the redirect of each download, fails on an error, and hashes the file it wrote", () => {
+  const lines = script("Download the release files and compute their checksums").split("\n");
+  const downloads = lines.filter((line) => /\bcurl\b/.test(line)).map((line) => {
+    const [, flags, suffix, file] = line.match(/^curl -(\w+) .*"\$\{BASE_URL\}(\S+)" -o (\S+)$/) ?? [];
+    for (const flag of "fSL") assert.ok(flags?.includes(flag), `-${flag} in: ${line}`);
+    return [file, suffix];
+  });
+  const hashed = lines.flatMap((line) => {
+    const [, name, file] = line.match(/^(\w+)=\$\(shasum -a 256 (\S+) \|/) ?? [];
+    return name ? [[name, file]] : [];
+  });
+
+  assert.deepEqual(downloads, [["stay-awake.dmg", "_aarch64.dmg"], ["stay-awake.deb", "_amd64.deb"]]);
+  assert.deepEqual(hashed, [["MACOS_SHA256", "stay-awake.dmg"], ["LINUX_SHA256", "stay-awake.deb"]]);
+  for (const [name] of hashed) {
+    assert.ok(lines.includes(`echo "${name}=\${${name}}" >> "$GITHUB_ENV"`), `${name} reaches the next step`);
+  }
+});
 
 test("writes the version and the checksum of each file under its own key", () => {
   assert.match(cask, /^  version "9\.8\.7"$/m);
