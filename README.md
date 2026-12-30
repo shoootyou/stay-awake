@@ -48,17 +48,41 @@ Stay Awake is a tray utility that prevents your computer from sleeping on macOS 
 
 ## Installation
 
-### Homebrew (macOS, recommended)
+### Homebrew (recommended)
+
+On macOS with Apple silicon and on Linux x86_64:
 
 ```sh
 brew install shoootyou/tap/stay-awake
 ```
 
+Homebrew refuses to install it on Intel Macs and on Linux arm64.
+
+On Linux, Homebrew unpacks the `.deb` of the release, puts the executable at `$(brew --prefix)/bin/stay-awake` and adds Stay Awake to your application menu. If your system has no `dpkg-deb`, as on Fedora, it also installs its `dpkg` formula to do the unpacking.
+
+Homebrew does not install the system libraries the app loads. Without them the install succeeds but the app does not open, so install them too:
+
+```sh
+# Debian and Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 xdotool
+
+# Fedora
+sudo dnf install webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 xdotool
+```
+
+To uninstall, on either system:
+
+```sh
+brew uninstall shoootyou/tap/stay-awake
+```
+
+Add `--zap` to remove your settings too and, on Linux, the Launch at Login entry.
+
 ### Manual download
 
 **macOS**: Download the signed and notarized `.dmg` from the [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) page, open it, and drag **Stay Awake** to your Applications folder.
 
-**Linux (amd64)**: The published `.deb` is built and tested on Ubuntu 24.04. Older distributions are not validated. Download the `.deb` from the [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) page, then install the file you downloaded:
+**Linux (amd64)**: The published `.deb` is built on Ubuntu 24.04; see [Linux prerequisites](#linux-prerequisites) for other distributions. Download the `.deb` from the [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) page, then install the file you downloaded:
 
 ```sh
 sudo apt install ./<downloaded-file>.deb
@@ -68,8 +92,11 @@ The package declares `systemd` as a dependency and `xdotool` as a recommendation
 
 ### Linux prerequisites
 
+The Linux build is made on Ubuntu 24.04 and needs glibc 2.34 or later. It has also run on Ubuntu 22.04, with a warning about glibc 2.39 symbols, and on Fedora 45, where the tray, WiFi mode and mouse modes have not been checked.
+
+- **System tray**: stock GNOME Shell has none, so the tray icon does not show there.
 - **NetworkManager**: required for WiFi mode. Other modes work without it.
-- **`xdotool`**: recommended for the mouse-jiggle modes (Subtle, Zen, Circle). `Power Only` works without it. The `.deb` declares `xdotool` as a `Recommends`.
+- **`xdotool`**: recommended for the mouse-jiggle modes (Subtle, Zen, Circle). `Power Only` works without it. The `.deb` declares `xdotool` as a `Recommends`; with Homebrew you install it yourself.
 
 **Why `Power Only` is the default on Linux:** mouse-jiggle modes use `xdotool` to inject absolute
 mouse motion. The project could not confirm that this resets GNOME/Mutter's idle timer under
@@ -80,11 +107,11 @@ Mouse Circle, or Mouse Zen in Settings if mouse jiggle works for your setup.
 
 Stay Awake does not update itself. Updates come through Homebrew or a new download.
 
-**Homebrew (macOS)**: run `brew upgrade shoootyou/tap/stay-awake`.
+**Homebrew (macOS and Linux)**: run `brew upgrade shoootyou/tap/stay-awake`.
 
 **Manual download (macOS)**: download the new `.dmg` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and drag **Stay Awake** to your Applications folder, replacing the old copy.
 
-**Linux (.deb)**: download the new `.deb` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and install it with `sudo apt install ./<downloaded-file>.deb`.
+**Manual download (Linux)**: download the new `.deb` from [GitHub Releases](https://github.com/shoootyou/stay-awake/releases) and install it with `sudo apt install ./<downloaded-file>.deb`.
 
 ## System Requirements
 
@@ -95,7 +122,8 @@ Stay Awake supports macOS and Linux.
 - Apple Silicon
 
 **Linux**
-- A `systemd`-based distribution (Debian/Ubuntu and derivatives, via the `.deb` package; see the [Ubuntu 24.04 baseline](#manual-download))
+- x86_64
+- A `systemd`-based distribution with glibc 2.34 or later (see [Linux prerequisites](#linux-prerequisites))
 - NetworkManager (for WiFi mode)
 - `xdotool` (recommended, for mouse-jiggle modes)
 

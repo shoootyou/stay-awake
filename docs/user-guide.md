@@ -5,11 +5,34 @@ This guide is written around macOS. See [Linux](#linux) for the Linux-specific n
 
 ## Linux
 
+Stay Awake runs on Linux x86_64. Install it with Homebrew, or with the `.deb` from
+[GitHub Releases](https://github.com/shoootyou/stay-awake/releases):
+
+```sh
+brew install shoootyou/tap/stay-awake
+```
+
+Homebrew does not install the system libraries the app loads, and without them the app does not
+open. Install them with your package manager:
+
+```sh
+# Debian and Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1 xdotool
+
+# Fedora
+sudo dnf install webkit2gtk4.1 gtk3 libayatana-appindicator-gtk3 xdotool
+```
+
+On Fedora, the tray, WiFi mode and mouse modes have not been checked.
+
+Start Stay Awake from your application menu or by running `stay-awake`.
+
 - The default hotkey is `Ctrl+Shift+J`.
 - Power Only is the default mode and uses `systemd-inhibit`.
 - Mouse Subtle, Mouse Zen, and Mouse Circle need `xdotool`.
-- The tray icon requires the `libayatana-appindicator3-1` library. The `.deb` installs it;
-  source builds need `libayatana-appindicator3-dev`.
+- The tray icon requires the `libayatana-appindicator3-1` library. The `.deb` installs it; with
+  Homebrew you install it yourself; source builds need `libayatana-appindicator3-dev`.
+- Stock GNOME Shell has no system tray, so the tray icon does not show there.
 - WiFi app mode uses NetworkManager.
 - Read the current state from the tray menu text. Tooltips are not guaranteed by every
   Linux tray implementation.
@@ -318,13 +341,20 @@ on or off without opening the tray menu.
 
 Stay Awake does not update itself. Updates come through Homebrew or a new download.
 
-**Homebrew install:** run `brew upgrade shoootyou/tap/stay-awake`.
+**Homebrew install (macOS and Linux):** run `brew upgrade shoootyou/tap/stay-awake`.
 
 **Manual DMG install:** download the new `.dmg` from GitHub Releases and drag Stay Awake to
 your Applications folder, replacing the old copy.
 
 **Linux `.deb`:** download each new `.deb` from GitHub Releases and install it with
 `sudo apt install ./<downloaded-file>.deb`.
+
+---
+
+## Uninstalling a Homebrew install
+
+Run `brew uninstall shoootyou/tap/stay-awake`. Add `--zap` to remove your settings too and,
+on Linux, the Launch at Login entry. The system libraries you installed on Linux stay.
 
 ---
 
