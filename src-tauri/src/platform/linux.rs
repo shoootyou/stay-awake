@@ -1,8 +1,8 @@
-//! Linux platform implementations using xdotool and systemd-inhibit.
+//! Linux platform implementations using xdotool and D-Bus.
 //!
 //! Mouse control delegates to `xdotool` (X11). Wayland support is limited
 //! and may require additional configuration.
-//! Sleep inhibition uses `systemd-inhibit` to block the idle action.
+//! Sleep inhibition takes the desktop's and logind's idle inhibitors over D-Bus.
 
 mod inhibit;
 
