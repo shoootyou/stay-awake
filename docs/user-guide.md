@@ -29,14 +29,45 @@ mode and mouse modes have not been checked on any of them.
 Start Stay Awake from your application menu or by running `stay-awake`.
 
 - The default hotkey is `Ctrl+Shift+J`.
-- Power Only is the default mode and uses `systemd-inhibit`.
-- Mouse Subtle, Mouse Zen, and Mouse Circle need `xdotool`.
+- Power Only is the default mode.
+- Mouse Subtle, Mouse Zen, and Mouse Circle need `xdotool`. Under Wayland, their movement does
+  not reset GNOME's idle timer.
 - The tray icon requires the `libayatana-appindicator3-1` library. The `.deb` installs it; with
   Homebrew you install it yourself; source builds need `libayatana-appindicator3-dev`.
 - Stock GNOME Shell has no system tray, so the tray icon does not show there.
 - WiFi app mode uses NetworkManager.
 - Read the current state from the tray menu text. Tooltips are not guaranteed by every
   Linux tray implementation.
+
+### Screen locks on Linux
+
+While the engine is active, in every mode, Stay Awake keeps the screen from blanking or locking
+because you are idle. It holds two inhibitors itself:
+
+- `org.freedesktop.ScreenSaver`, which GNOME listens to.
+- logind's `idle` inhibitor, which KDE Plasma, swayidle and hypridle listen to.
+
+Both are released when the engine stops or the app exits, even if it crashes or is killed, and the
+screen can lock again. Other screen lockers, such as those used with a bare X11 window manager,
+have not been checked.
+
+A manual lock, `loginctl lock-session`, user switching and suspend still lock the screen.
+
+To check the inhibitors while the engine is active:
+
+```sh
+# logind: look for stay-awake, with idle in the WHAT column
+systemd-inhibit --list
+
+# GNOME: look for Stay Awake
+gnome-session-inhibit --list
+```
+
+The engine starts when at least one of the two is held. If the other is not available yet, for
+example at login, Stay Awake tries it again every few seconds while the engine stays active. If
+the screen still locks when you are idle, check that the tray menu says **Active** and that your
+desktop's command above lists the app.
+To see why an inhibitor failed, quit Stay Awake and run `RUST_LOG=warn stay-awake` in a terminal.
 
 ---
 
@@ -136,6 +167,7 @@ Stay Awake has two kinds of modes:
 Uses a macOS IOKit power assertion (`IOPMAssertionCreateWithName`) to prevent the
 system from sleeping. No mouse movement is simulated. No special permissions are needed.
 The display stays on and the screensaver is suppressed for as long as the engine is active.
+On Linux, see [Screen locks on Linux](#screen-locks-on-linux).
 
 **Best for:** most users who want to prevent sleep without any visible side effects.
 
@@ -423,8 +455,9 @@ No. All keep-awake mechanisms work with standard user permissions. Accessibility
 permissions, and both are user-level grants.
 
 **Will this keep my screen on?**
-Yes. Power assertions and mouse movement both prevent the display from dimming or
-turning off during normal inactivity.
+Yes, while the engine is active. On macOS, power assertions and mouse movement both prevent the
+display from dimming or turning off during normal inactivity. On Linux, see
+[Screen locks on Linux](#screen-locks-on-linux).
 
 **Can I use a schedule and WiFi mode together?**
 Yes. When App Mode is WiFi, the engine activates on registered networks and then

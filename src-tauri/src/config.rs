@@ -92,8 +92,8 @@ pub struct AppConfig {
 
 /// Default `jiggle_mode` for a fresh `AppConfig`.
 ///
-/// Wayland mouse injection has not been shown to reset the idle timer, so use the verified
-/// systemd-inhibit path until a real-hardware re-test proves otherwise.
+/// Wayland mouse injection does not reset GNOME's idle timer, so the default moves no mouse and
+/// relies on the idle inhibitors.
 #[cfg(target_os = "linux")]
 fn default_jiggle_mode() -> JiggleMode {
     JiggleMode::PowerOnly
