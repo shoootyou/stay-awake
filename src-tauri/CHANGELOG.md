@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.6](https://github.com/shoootyou/stay-awake/compare/v1.2.5...v1.2.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* **linux:** keep the screen unlocked on GNOME while the engine is active ([#101](https://github.com/shoootyou/stay-awake/issues/101)) ([3ce789d](https://github.com/shoootyou/stay-awake/commit/3ce789d4ad966d8226428b4716a5644540afe533))
+
 ## [1.2.5](https://github.com/shoootyou/stay-awake/compare/v1.2.4...v1.2.5) (2026-12-30)
 
 
